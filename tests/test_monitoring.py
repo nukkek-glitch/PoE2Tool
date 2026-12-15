@@ -126,3 +126,43 @@ def test_config_list_validation(tmp_path):
     p.write_text('ignored_stats = "light radius"\n')
     with pytest.raises(ValueError):
         load_config(p)
+
+
+def test_poller_asks_for_unpriced_listings_and_falls_back_on_400(cfg, tmp_path):
+    from poe2pricer.tradeapi import TradeAPIError
+    api, store, worker, poller = make_poller(cfg, tmp_path)
+    bodies = []
+    plain_search = api.search
+
+    def search(body):
+        bodies.append(body)
+        if "sale_type" in body["query"]["filters"]["trade_filters"]["filters"]:
+            raise TradeAPIError("bad query", 400, "")
+        return plain_search(body)
+
+    api.search = search
+    poller.poll_once()
+    poller.poll_once()
+    sale = ["sale_type" in b["query"]["filters"]["trade_filters"]["filters"] for b in bodies]
+    assert sale == [True, False, False]  # rejected once, then not tried again
+
+
+def test_tab_names_match_case_insensitively_and_survive_restart(cfg, tmp_path):
+    api, store, worker, poller = make_poller(cfg, tmp_path)
+    cfg.listed_stash_names = ["dump"]
+    api.data = {"a": trade_result("a", " Dump "), "b": trade_result("b", "Sales")}
+    api.listing_ids = ["a", "b"]
+    poller.poll_once()
+    assert [i["key"] for i in store.snapshot()] == ["a"]
+
+    api.fetched.clear()
+    again = ListedPoller(api, cfg, store, worker)  # restart: "b" is remembered as another tab
+    again.poll_once()
+    assert api.fetched == []
+
+
+def test_manual_check_has_a_cooldown(cfg, tmp_path):
+    api, store, worker, poller = make_poller(cfg, tmp_path)
+    assert poller.poll_now() == "checking…"
+    poller.poll_once()
+    assert "next manual check possible" in poller.poll_now()

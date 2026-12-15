@@ -65,9 +65,10 @@ class App:
         for eid in ([entry_id] if entry_id is not None else self.store.all_ids()):
             self.worker.requeue(eid)
 
-    def poll_now(self) -> None:
-        if self.poller:
-            self.poller.poll_now()
+    def poll_now(self) -> str:
+        if not self.poller:
+            return "dump tab watching is off (set account_name in config.toml)"
+        return self.poller.poll_now()
 
     def start_ui(self, open_browser: bool) -> None:
         from .web import serve_in_background
@@ -191,15 +192,7 @@ def cmd_diagnose(cfg: Config, args) -> int:
         if data.get("result"):
             describe_trade_sample(api, data, cfg)
         if cfg.account_name:
-            from .sources.listed import account_query
-            data = api.search(account_query(cfg.account_name))
-            ids = data.get("result") or []
-            tabs: dict[str, int] = {}
-            for r in api.fetch(ids[:10], data.get("id", "")):
-                tab = ((r.get("listing") or {}).get("stash") or {}).get("name") or "?"
-                tabs[tab] = tabs.get(tab, 0) + 1
-            print(f"Your listings ({cfg.account_name}): {data.get('total', 0)} items; "
-                  f"tabs seen in the first {min(10, len(ids))}: {tabs or 'none'}")
+            diagnose_listings(api, cfg)
     except TradeAPIError as exc:
         print(f"!! {exc}")
         if exc.body:
@@ -226,6 +219,37 @@ def _enable_windows_colors() -> None:
             kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
     except Exception:
         pass
+
+
+def diagnose_listings(api: TradeAPI, cfg: Config) -> None:
+    """Which of the account's listings the trade site returns, and in which tabs."""
+    from .sources.listed import account_query, wanted_tab
+    variants = [("default", None), ("any sale type", "any"), ("unpriced only", "unpriced")]
+    best: dict | None = None
+    for label, sale_type in variants:
+        try:
+            data = api.search(account_query(cfg.account_name, sale_type))
+        except TradeAPIError as exc:
+            print(f"Your listings ({label}): rejected - {exc}")
+            continue
+        print(f"Your listings ({label}): {data.get('total', 0)} items")
+        if best is None or data.get("total", 0) > best.get("total", 0):
+            best = data
+    if not best or not best.get("result"):
+        print("!! the trade site shows no listings for this account. Check account_name (with #1234) "
+              "and that the tab is public / the items are listed.")
+        return
+    tabs: dict[str, int] = {}
+    for r in api.fetch(best["result"], best.get("id", "")):
+        listing = r.get("listing") or {}
+        tab = (listing.get("stash") or {}).get("name") or "(no tab name)"
+        tabs[tab] = tabs.get(tab, 0) + 1
+    for tab, n in sorted(tabs.items(), key=lambda t: -t[1]):
+        mark = "watched" if wanted_tab(cfg, tab) else "not watched"
+        print(f"  tab {tab!r}: {n} items ({mark})")
+    missing = [t for t in cfg.listed_stash_names if not any(wanted_tab(Config(listed_stash_names=[t]), x) for x in tabs)]
+    if missing:
+        print(f"!! no listings found in {missing} - is that tab public, and do its items have a price?")
 
 
 def describe_trade_sample(api: TradeAPI, data: dict, cfg: Config) -> None:

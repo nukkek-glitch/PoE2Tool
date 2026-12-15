@@ -71,7 +71,8 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
             elif action == "recheck":
                 app.recheck(entry_id)
             elif action == "poll":
-                app.poll_now()
+                self._json({"ok": True, "message": app.poll_now()})
+                return
             else:
                 self._send(404, b"not found", "text/plain")
                 return

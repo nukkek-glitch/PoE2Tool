@@ -101,15 +101,22 @@ older than `reprice_after_hours` are refreshed automatically.
 1. In `config.toml`, set `account_name` to your full account name including
    the number, e.g. `"Exile#1234"`. It's shown on your pathofexile.com profile,
    and next to your listings on the trade site.
-2. In game, make one stash tab public (listed for trade) with a **placeholder
-   price nobody will pay**, e.g. `~price 999 divine` as the tab name or price.
-   Anything you throw in it is then listed, and the tool can see it. With a
-   Merchant tab (instant buyout), someone *can* buy at that price, so make it
-   absurd.
-3. Put the tab's name in `listed_stash_names`, e.g. `["Dump"]`, so the tool
-   ignores your real sales tabs. Leave it as `[]` to watch every listed tab.
-4. Run `poe2pricer.exe diagnose`. Its last line shows how many listings it
-   sees for your account and which tab names they're in.
+2. In game, make one stash tab public (listed for trade) and give the items a
+   **placeholder price nobody would pay**, either through the tab's price
+   setting or by naming the tab like `~price 99 waystone-1` (the old
+   "tab-name price" convention that poestash.com and similar sites ask for).
+   The tool itself doesn't need any special name. Items need a price only
+   because the trade site may leave out unpriced items, and then the tool
+   can't see them. With a Merchant tab (instant buyout), someone *can* buy at
+   that price, so make it absurd.
+3. Put the tab's name, **exactly as the trade site shows it**, in
+   `listed_stash_names`. If you named the tab `~price 99 waystone-1`, then
+   that whole string is its name. Upper and lower case don't matter. You can
+   list several tabs: `["Dump", "Dump 2"]`. With `[]`, every listed tab is
+   watched.
+4. Run `poe2pricer.exe diagnose`. Near the end it prints how many listings it
+   sees for your account, then every tab name with "watched" or "not watched"
+   next to it. Copy the name from there if unsure.
 
 Things to know:
 
@@ -119,7 +126,12 @@ Things to know:
 - **The trade site returns at most 100 of an account's listings.** If you
   have more than that listed across all tabs, the page header says so, and
   some dump items may not be seen.
-- **Each check costs one search, plus one request per 10 new items.**
+- **Each check costs one search, plus one request per 10 new items.** Mashing
+  **Check dump tab now** does nothing extra: it runs at most once a minute, and
+  items already priced aren't priced again (they're stored in
+  `.cache/items.json`; skipped items from other tabs in
+  `.cache/listed-state.json`). Only **Recheck** / **Recheck all** forces new
+  price searches.
 
 ### Other commands
 

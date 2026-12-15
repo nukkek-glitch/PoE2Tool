@@ -91,7 +91,7 @@
   <span id="limit"></span>
   <span class="spacer"></span>
   <span id="poller"></span>
-  <button id="pollBtn" style="display:none">Check dump tab now</button>
+  <button id="pollBtn" style="display:none" title="costs one trade search; at most once a minute">Check dump tab now</button>
   <button id="viewGrid">Stash</button><button id="viewList">List</button>
   <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
   <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
@@ -299,7 +299,11 @@ $("viewList").onclick = () => { view = "list"; localStorage.setItem("view", view
 $("hideVendor").onchange = render;
 $("recheckAll").onclick = () => confirm("Price every item again? This uses trade searches (GGG allows ~600 per 6 hours).") && post("/api/recheck");
 $("clear").onclick = () => confirm("Remove all items from the list? (Listed items come back at the next dump tab check.)") && post("/api/clear");
-$("pollBtn").onclick = () => post("/api/poll");
+$("pollBtn").onclick = async () => {
+  const r = await (await fetch("/api/poll", { method: "POST" })).json();
+  $("poller").textContent = r.message || "";
+  setTimeout(() => refresh(true), 1500);
+};
 addEventListener("resize", render);
 
 async function refresh(force) {
