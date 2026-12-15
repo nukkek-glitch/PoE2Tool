@@ -1,0 +1,66 @@
+# Builds poe2pricer.exe on a Windows runner.
+# Every push: download it from the run's "Artifacts" section (Actions tab).
+# Pushing a tag like v0.1.0: also attaches it to a GitHub Release.
+name: Build Windows exe
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # only used by the release step on tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pyinstaller
+
+      - name: Test
+        run: pytest -q
+
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --name poe2pricer --noconfirm
+          --add-data "poe2pricer/static;poe2pricer/static"
+          --add-data "poe2pricer/config.example.toml;poe2pricer"
+          packaging/launcher.py
+
+      - name: Smoke test exe
+        # First run must create config.toml from the bundled template and exit with code 3.
+        run: |
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          $null | .\dist\poe2pricer.exe -c smoke\config.toml
+          if ($LASTEXITCODE -ne 3) { throw "expected exit code 3, got $LASTEXITCODE" }
+          if (-not (Test-Path smoke\config.toml)) { throw "config.toml was not created" }
+          .\dist\poe2pricer.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          exit 0
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist\poe2pricer.exe, README.md out\
+          Compress-Archive -Path out\* -DestinationPath poe2pricer-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: poe2pricer-windows
+          path: out/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: poe2pricer-windows.zip

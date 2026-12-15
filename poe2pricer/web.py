@@ -6,16 +6,16 @@ import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
 from typing import Callable
 
+from .paths import read_resource
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 
 def make_server(host: str, port: int, store: Store, status: Callable[[], dict]) -> ThreadingHTTPServer:
-    page = resources.files("poe2pricer").joinpath("static/index.html").read_bytes()
+    page = read_resource("static/index.html")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # keep the console quiet

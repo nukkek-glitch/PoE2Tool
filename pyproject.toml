@@ -20,4 +20,4 @@ build-backend = "setuptools.build_meta"
 include = ["poe2pricer*"]
 
 [tool.setuptools.package-data]
-poe2pricer = ["static/*.html"]
+poe2pricer = ["static/*.html", "config.example.toml"]

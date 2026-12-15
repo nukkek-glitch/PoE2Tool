@@ -29,38 +29,54 @@ So there are two ways to get items in:
    live site. Also, a mispriced placeholder can actually be bought, so use an
    absurd price.
 
-## Install (Windows)
+## Install (Windows, .exe)
 
-1. Install Python 3.11 or newer from python.org and tick "Add to PATH".
-2. In a terminal, from this folder:
+1. On GitHub, open this repository's **Actions** tab, then the latest green
+   **Build Windows exe** run. Download **poe2pricer-windows** under
+   *Artifacts*, and unzip it into a folder of its own, e.g. `C:\Games\poe2pricer\`.
+2. Double-click `poe2pricer.exe`. On first run it creates `config.toml` next to
+   itself and opens it in Notepad. Set `league`, `account_name` and `contact`,
+   save, and close Notepad.
+3. Run `poe2pricer.exe diagnose` from a terminal in that folder: click the
+   address bar in Explorer, type `cmd` and press Enter. It lists the valid
+   league ids, loads the stat catalogue, prices a divine orb and runs one test
+   search. **Do this first**: it's the first time the code talks to the real
+   trade site (see "Untested assumptions" below).
+4. From then on, just double-click `poe2pricer.exe`. It starts in `watch` mode
+   and opens the results page.
 
-   ```bash
-   python -m venv .venv
-   ```
+The exe isn't code-signed, so Windows SmartScreen will warn about an "unknown
+publisher" (choose *More info, Run anyway*). Some antivirus programs flag
+PyInstaller-built programs in general. The exe is built from this repository's
+source by the workflow in `.github/workflows/build-exe.yml`, so you can check
+exactly what went into it.
 
-   ```bash
-   .venv\Scripts\activate
-   ```
+### Running from source instead
 
-   ```bash
-   pip install -e .
-   ```
+You need Python 3.11 or newer. From this folder:
 
-3. Copy `config.example.toml` to `config.toml`. Set `league`,
-   `account_name` and `contact`.
-4. Check that everything works:
+```bash
+python -m venv .venv
+```
 
-   ```bash
-   poe2pricer diagnose
-   ```
+```bash
+.venv\Scripts\activate
+```
 
-   It lists the valid league ids, loads the stat catalogue, prices a divine orb
-   and runs one test search. **Run this first.** It's the first time the code
-   talks to the real trade site (see "Untested assumptions" below).
+```bash
+pip install -e .
+```
 
-On Linux or macOS, also install the clipboard extra with `pip install -e ".[clipboard]"`.
+```bash
+poe2pricer diagnose
+```
+
+On Linux or macOS, also run `pip install -e ".[clipboard]"`. The first run
+creates `config.toml` in the current folder.
 
 ## Use
+
+Double-click the exe, or run:
 
 ```bash
 poe2pricer watch

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import queue
 import sys
 import threading
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from .config import Config, load_config
 from .item import Item, parse_clipboard
+from .paths import app_dir, is_frozen, read_resource
 from .pricing import Pricer, PriceResult
 from .store import Entry, Store
 from .tradeapi import TradeAPI, TradeAPIError, user_agent
@@ -202,9 +204,26 @@ def cmd_diagnose(cfg: Config, args) -> int:
     return 0 if ok else 1
 
 
+def _enable_windows_colors() -> None:
+    """Let the classic Windows console show the coloured verdicts instead of escape codes."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _enable_windows_colors()
     parser = argparse.ArgumentParser(prog="poe2pricer", description="Price PoE2 items against the trade site.")
-    parser.add_argument("-c", "--config", default="config.toml", help="config file (default: config.toml)")
+    parser.add_argument("-c", "--config", default=None,
+                        help="config file (default: config.toml next to the program)")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging (shows trade queries)")
     sub = parser.add_subparsers(dest="cmd")
     p_watch = sub.add_parser("watch", help="price items as you Ctrl+C them in game (default)")
@@ -218,13 +237,23 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
+    config_path = Path(args.config) if args.config else app_dir() / "config.toml"
+    if not config_path.exists():
+        config_path.write_bytes(read_resource("config.example.toml"))
+        print(f"First run: created {config_path}")
+        print("Set `league` (and `account_name`, `contact`) in it, then start poe2pricer again.")
+        print("Tip: `poe2pricer diagnose` lists the valid league names.")
+        if is_frozen() and sys.platform == "win32":
+            os.startfile(config_path)  # opens it in Notepad (or the default .toml editor)
+        return 3
     try:
-        cfg = load_config(args.config)
+        cfg = load_config(config_path)
     except ValueError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
-    if not Path(args.config).exists():
-        print(f"(no {args.config} found - using defaults; copy config.example.toml to config.toml)")
+    # A relative cache folder lives next to the config file, not wherever the program was started from.
+    if not Path(cfg.cache_dir).is_absolute():
+        cfg.cache_dir = str(config_path.resolve().parent / cfg.cache_dir)
 
     cmd = args.cmd or "watch"
     if cmd == "watch" and not hasattr(args, "no_browser"):

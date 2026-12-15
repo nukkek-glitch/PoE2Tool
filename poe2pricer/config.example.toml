@@ -1,4 +1,4 @@
-# Copy this file to config.toml and edit it. config.toml is git-ignored.
+# poe2pricer settings. Created automatically on first run; edit and restart.
 
 # Trade league id exactly as the trade site spells it.
 # Run `poe2pricer diagnose` to list valid ids.
