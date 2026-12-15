@@ -25,14 +25,15 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]" pyinstaller
+          pip install ".[dev]" pyinstaller
 
       - name: Test
         run: pytest -q
 
       - name: Build exe
         run: >
-          pyinstaller --onefile --name poe2pricer --noconfirm
+          pyinstaller --onefile --name poe2pricer --noconfirm --paths .
+          --collect-submodules poe2pricer
           --add-data "poe2pricer/static;poe2pricer/static"
           --add-data "poe2pricer/config.example.toml;poe2pricer"
           packaging/launcher.py
