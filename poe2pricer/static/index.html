@@ -4,101 +4,319 @@
 <meta charset="utf-8">
 <title>poe2pricer</title>
 <style>
-  :root { --bg:#14110f; --panel:#1d1915; --line:#332c24; --text:#e8e0d4; --dim:#9a8f80;
-          --sell:#5fbf6a; --maybe:#d9b44a; --vendor:#6f665b; --check:#d9784a; --unique:#c8813a; --rare:#e6d36a; --magic:#8888ff; }
-  * { box-sizing: border-box; }
+  :root {
+    --bg:#110e0c; --panel:#1b1714; --line:#2f2822; --text:#e8e0d4; --dim:#968b7d;
+    --sell:#5fbf6a; --maybe:#d9b44a; --vendor:#5a524a; --check:#e0814f; --pending:#6d7b8c;
+    --r-normal:#c8c8c8; --r-magic:#8888ff; --r-rare:#ffff77; --r-unique:#af6025; --r-gem:#1ba29b; --r-currency:#aa9e82;
+    --mod:#8888ff; --fractured:#a29162; --desecrated:#b98ad9; --enchant:#b4b4ff; --rune:#a5c8ff; --corrupt:#d20000;
+  }
+  * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
-  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header { display:flex; gap:14px; align-items:center; padding:10px 18px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
   h1 { font-size:16px; margin:0; letter-spacing:.04em; }
-  .stat { color:var(--dim); }
-  .stat b { color:var(--text); font-weight:600; }
-  #limit { color:var(--maybe); }
+  .stat { color:var(--dim); font-size:13px; } .stat b { color:var(--text); font-weight:600; }
+  #limit { color:var(--maybe); font-size:13px; } #poller { color:var(--dim); font-size:13px; }
   .spacer { flex:1; }
-  button, select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:5px 10px; cursor:pointer; font:inherit; }
-  button:hover { border-color:var(--dim); }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:5px 10px; cursor:pointer; font:inherit; font-size:13px; }
+  button:hover { border-color:var(--dim); } button.on { border-color:var(--maybe); color:var(--maybe); }
+  main { display:flex; gap:18px; padding:14px 18px; align-items:flex-start; }
+  #content { flex:1; min-width:0; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .tabs button .count { color:var(--dim); margin-left:4px; }
+
+  /* stash grid */
+  .grid { position:relative; background-color:#0b0907; border:1px solid #3a3027;
+          background-image:linear-gradient(#2a221b 1px, transparent 1px), linear-gradient(90deg, #2a221b 1px, transparent 1px); }
+  .cell { position:absolute; display:flex; align-items:center; justify-content:center; cursor:pointer;
+          border:1px solid transparent; transition:filter .1s; }
+  .cell img { max-width:100%; max-height:100%; pointer-events:none; }
+  .cell:hover { filter:brightness(1.35); z-index:2; }
+  .cell.SELL { background:rgba(95,191,106,.28); border-color:var(--sell); }
+  .cell.MAYBE { background:rgba(217,180,74,.22); border-color:var(--maybe); }
+  .cell.CHECK { background:rgba(224,129,79,.25); border-color:var(--check); }
+  .cell.VENDOR { background:rgba(0,0,0,.25); } .cell.VENDOR img { opacity:.45; }
+  .cell.pending { background:rgba(109,123,140,.18); border-color:var(--pending); border-style:dashed; }
+  .cell.selected { outline:2px solid #fff; z-index:3; }
+  .badge { position:absolute; right:1px; bottom:0; font-size:10px; font-weight:700; padding:0 2px; background:rgba(0,0,0,.75); border-radius:2px; color:#fff; pointer-events:none; }
+  .cell .noicon { font-size:10px; text-align:center; padding:2px; line-height:1.1; overflow:hidden; }
+  .flow { display:flex; flex-wrap:wrap; gap:6px; }
+  .flow .cell { position:relative; width:84px; height:84px; background-color:#0b0907; border-color:#3a3027; }
+
+  /* list */
   table { width:100%; border-collapse:collapse; }
-  th, td { padding:7px 12px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
-  th { color:var(--dim); font-weight:500; position:sticky; top:0; background:var(--bg); }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { color:var(--dim); font-weight:500; font-size:13px; }
   td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .verdict { font-weight:700; font-size:12px; padding:2px 6px; border-radius:3px; }
+  td.icon img { width:32px; height:32px; object-fit:contain; display:block; }
+  tr.row { cursor:pointer; } tr.row:hover td { background:#1a1512; } tr.VENDOR td { opacity:.55; }
+  .verdict { font-weight:700; font-size:11px; padding:2px 6px; border-radius:3px; white-space:nowrap; }
   .v-SELL { background:var(--sell); color:#111; } .v-MAYBE { background:var(--maybe); color:#111; }
   .v-VENDOR { background:var(--vendor); color:#ddd; } .v-CHECK { background:var(--check); color:#111; }
-  .v-pending { color:var(--dim); font-weight:400; }
-  .r-Unique { color:var(--unique); } .r-Rare { color:var(--rare); } .r-Magic { color:var(--magic); }
-  .mods, .notes { color:var(--dim); font-size:12px; margin-top:3px; }
-  .notes li { margin:0; } .notes ul { margin:2px 0 0 16px; padding:0; }
+  .v-pending { color:var(--pending); border:1px dashed var(--pending); font-weight:500; }
+  .empty { padding:30px 0; color:var(--dim); max-width:720px; }
+
+  /* game-style tooltip */
+  .tt { width:400px; background:rgba(8,6,5,.96); border:1px solid var(--rc); text-align:center; font-size:13.5px; }
+  .tt .head { padding:6px 10px; color:var(--rc); font-size:16px; line-height:1.25; border-bottom:1px solid var(--rc);
+              background:linear-gradient(rgba(255,255,255,.06), transparent); }
+  .tt .sec { padding:5px 10px; border-bottom:1px solid color-mix(in srgb, var(--rc) 45%, transparent); }
+  .tt .sec:last-child { border-bottom:none; }
+  .tt .prop { color:#7f7f7f; } .tt .prop b { color:#fff; font-weight:400; }
+  .tt .m-explicit, .tt .m-implicit, .tt .m-crafted { color:var(--mod); }
+  .tt .m-fractured { color:var(--fractured); } .tt .m-desecrated { color:var(--desecrated); }
+  .tt .m-enchant { color:var(--enchant); } .tt .m-rune { color:var(--rune); }
+  .tt .corrupt { color:var(--corrupt); }
+  .tt .price { text-align:left; background:#15110e; }
+  .tt .price .big { font-size:18px; font-weight:700; } .tt .price .sub { color:var(--dim); font-size:12px; }
+  .tt .comps { width:100%; margin-top:4px; font-size:12px; color:#bbb; border-collapse:collapse; }
+  .tt .comps td { padding:1px 4px; border:none; } .tt .comps td.num { text-align:right; }
+  .tt .notes { color:var(--dim); font-size:12px; margin:4px 0 0 14px; padding:0; }
+  #tip { position:fixed; pointer-events:none; z-index:50; display:none; }
+  #detail { width:420px; position:sticky; top:12px; flex-shrink:0; }
+  #detail .tt { width:100%; }
+  #detail .actions { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
   a { color:#9fc3ff; }
-  tr.VENDOR td { opacity:.55; }
-  .empty { padding:40px 20px; color:var(--dim); }
-  .x { background:none; border:none; color:var(--dim); padding:0 4px; }
 </style>
 </head>
 <body>
 <header>
   <h1>poe2pricer</h1>
   <span class="stat">league <b id="league">–</b></span>
-  <span class="stat">1 divine ≈ <b id="divine">?</b> ex</span>
+  <span class="stat" id="rates"></span>
   <span class="stat">queued <b id="queued">0</b></span>
-  <span class="stat" id="limit"></span>
+  <span class="stat" id="budget"></span>
+  <span id="limit"></span>
   <span class="spacer"></span>
+  <span id="poller"></span>
+  <button id="pollBtn" style="display:none">Check dump tab now</button>
+  <button id="viewGrid">Stash</button><button id="viewList">List</button>
   <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
-  <button id="clear">Clear list</button>
+  <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
+  <button id="clear">Clear</button>
 </header>
-<table>
-  <thead><tr><th>Verdict</th><th>Item</th><th class="num">Value (ex)</th><th class="num">Low (ex)</th><th>Confidence</th><th>Listings</th><th></th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
-<div class="empty" id="empty">Nothing yet. In game, hover each item in your dump tab and press <b>Ctrl+C</b>
-(or Ctrl+Alt+C). Items appear here and get priced in the background.</div>
+<main>
+  <div id="content"></div>
+  <div id="detail"></div>
+</main>
+<div id="tip"></div>
 <script>
-const order = { SELL:0, CHECK:1, MAYBE:2, VENDOR:3 };
+const $ = id => document.getElementById(id);
+const ORDER = { SELL:0, CHECK:1, MAYBE:2, VENDOR:3 };
+const RCOLOR = { Normal:"--r-normal", Magic:"--r-magic", Rare:"--r-rare", Unique:"--r-unique", Gem:"--r-gem", Currency:"--r-currency" };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = v => v == null ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let divine = null;
+const CLIP = "__copied_items__";
 
-function row(e) {
-  const r = e.result;
-  const verdict = r ? r.verdict : (e.state === "pricing" ? "pricing…" : "queued");
-  const vclass = r ? `v-${r.verdict}` : "v-pending";
-  const value = r && r.value_ex != null ? fmt(r.value_ex) + (divine && r.value_ex >= divine ? ` <span class="stat">(${(r.value_ex/divine).toFixed(1)} div)</span>` : "") : "–";
-  const notes = r && r.notes.length ? `<div class="notes"><ul>${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
-  const mods = e.mods.length && (e.rarity === "Rare" || e.rarity === "Magic") ? `<div class="mods">${e.mods.map(esc).join(" · ")}</div>` : "";
-  const link = r && r.trade_url ? `<a href="${esc(r.trade_url)}" target="_blank" rel="noopener">trade ↗</a>` : "";
-  const listings = r ? `${r.listings}${r.total_matches > r.listings ? ` <span class="stat">of ${r.total_matches}</span>` : ""}` : "";
-  return `<tr class="${r ? r.verdict : ""}">
-    <td><span class="verdict ${vclass}">${esc(verdict)}</span></td>
-    <td><span class="r-${esc(e.rarity)}">${esc(e.name)}</span>${e.corrupted ? ' <span class="stat">corrupted</span>' : ""}
-        ${e.ilvl ? `<span class="stat">ilvl ${e.ilvl}</span>` : ""} ${r && r.method ? `<span class="stat">· ${esc(r.method)}</span>` : ""}${mods}${notes}</td>
-    <td class="num">${value}</td><td class="num">${r && r.low_ex != null ? fmt(r.low_ex) : "–"}</td>
-    <td>${r ? esc(r.confidence || "–") : ""}</td><td>${listings}</td>
-    <td>${link} <button class="x" title="remove" onclick="removeItem(${e.id})">✕</button></td></tr>`;
+let data = { items: [], status: {} }, lastJson = "", byId = new Map();
+let view = localStorage.getItem("view") || "grid";
+let tab = localStorage.getItem("tab");
+let selected = null, hovered = null;
+
+function ago(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (!isFinite(s)) return "";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+function verdictOf(e) { return e.result && e.state === "done" ? e.result.verdict : (e.result ? e.result.verdict : "pending"); }
+function isPending(e) { return e.state !== "done"; }
+function money(ex) {
+  if (ex == null) return "–";
+  const d = data.status.divine_ex;
+  return d && ex >= d ? `${fmt(ex)} ex <span class="sub">(${(ex / d).toFixed(2)} div)</span>` : `${fmt(ex)} ex`;
+}
+function badge(ex) {
+  if (ex == null) return "";
+  const d = data.status.divine_ex;
+  return d && ex >= d ? `${(ex / d).toFixed(1)}d` : `${ex >= 10 ? Math.round(ex) : ex.toFixed(1)}`;
 }
 
-async function refresh() {
+/* ---------- tooltip ---------- */
+function tooltipHTML(e) {
+  const rc = `var(${RCOLOR[e.rarity] || "--r-normal"})`;
+  const head = [e.item_name, e.type_line].filter(Boolean).map(esc).join("<br>") || esc(e.name);
+  const secs = [];
+  const props = [];
+  if (e.item_class) props.push(`<div class="prop">${esc(e.item_class)}</div>`);
+  if (e.stack_size > 1) props.push(`<div class="prop">Stack Size: <b>${e.stack_size}</b></div>`);
+  for (const p of e.properties) {
+    const i = p.indexOf(": ");
+    props.push(i > 0 ? `<div class="prop">${esc(p.slice(0, i))}: <b>${esc(p.slice(i + 2))}</b></div>` : `<div class="prop">${esc(p)}</div>`);
+  }
+  if (props.length) secs.push(props.join(""));
+  const meta = [];
+  if (e.requirements) meta.push(`<div class="prop">Requires: <b>${esc(e.requirements)}</b></div>`);
+  if (e.ilvl) meta.push(`<div class="prop">Item Level: <b>${e.ilvl}</b></div>`);
+  if (meta.length) secs.push(meta.join(""));
+  for (const kinds of [["enchant"], ["rune"], ["implicit"], ["fractured", "explicit", "desecrated", "crafted"]]) {
+    const mods = e.mods.filter(m => kinds.includes(m.kind));
+    if (mods.length) secs.push(mods.map(m => `<div class="m-${m.kind}">${esc(m.text)}</div>`).join(""));
+  }
+  const flags = [];
+  if (!e.identified) flags.push(`<div class="corrupt">Unidentified</div>`);
+  if (e.corrupted) flags.push(`<div class="corrupt">Corrupted</div>`);
+  if (flags.length) secs.push(flags.join(""));
+  if (e.note || e.stash) secs.push(`<div class="prop">${esc(e.stash ? `Tab: ${e.stash}` : "")}${e.note && e.stash ? " · " : ""}${esc(e.note)}</div>`);
+  return `<div class="tt" style="--rc:${rc}"><div class="head">${head}</div>
+    ${secs.map(s => `<div class="sec">${s}</div>`).join("")}
+    <div class="sec price">${priceHTML(e)}</div></div>`;
+}
+function priceHTML(e) {
+  const r = e.result;
+  if (!r) return `<span class="verdict v-pending">${e.state === "pricing" ? "pricing…" : "queued"}</span>`;
+  const stale = isPending(e) ? ` <span class="verdict v-pending">${e.state === "pricing" ? "re-pricing…" : "re-queued"}</span>` : "";
+  let h = `<span class="verdict v-${r.verdict}">${r.verdict}</span>${stale}
+    <span class="big" style="margin-left:6px">${money(r.value_ex)}</span>
+    <div class="sub">${esc(r.method)}${r.confidence ? ` · ${esc(r.confidence)} confidence` : ""} · ${r.listings} listing${r.listings === 1 ? "" : "s"}${r.total_matches > r.listings ? ` of ${r.total_matches} matches` : ""} · priced ${ago(new Date(r.priced_at * 1000).toISOString())}</div>`;
+  if (r.comparables && r.comparables.length) {
+    h += `<table class="comps">${r.comparables.slice(0, 8).map(c =>
+      `<tr><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
+  }
+  if (r.notes && r.notes.length) h += `<ul class="notes">${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
+  return h;
+}
+function showTip(ev, e) {
+  const tip = $("tip");
+  if (hovered !== e.id) { tip.innerHTML = tooltipHTML(e); hovered = e.id; }
+  tip.style.display = "block";
+  const pad = 16, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > innerWidth - 4) x = ev.clientX - w - pad;
+  if (y + h > innerHeight - 4) y = Math.max(4, innerHeight - h - 4);
+  tip.style.left = Math.max(4, x) + "px"; tip.style.top = y + "px";
+}
+function hideTip() { $("tip").style.display = "none"; hovered = null; }
+
+/* ---------- detail panel ---------- */
+function renderDetail() {
+  const e = selected != null && byId.get(selected);
+  if (!e) { $("detail").innerHTML = ""; return; }
+  const r = e.result;
+  $("detail").innerHTML = tooltipHTML(e) + `<div class="actions">
+    ${r && r.trade_url ? `<a href="${esc(r.trade_url)}" target="_blank" rel="noopener"><button>Open trade search ↗</button></a>` : ""}
+    <button onclick="post('/api/recheck/${e.id}')">Recheck</button>
+    <button onclick="post('/api/remove/${e.id}'); selected=null">Remove</button>
+    <button onclick="selected=null; render()">Close</button></div>`;
+}
+
+/* ---------- views ---------- */
+function visible(items) {
+  const hide = $("hideVendor").checked;
+  return items.filter(e => !(hide && verdictOf(e) === "VENDOR" && !isPending(e)));
+}
+function cellHTML(e, style) {
+  const v = isPending(e) && !e.result ? "pending" : verdictOf(e);
+  const pend = isPending(e) ? " pending" : "";
+  const inner = e.icon ? `<img src="${esc(e.icon)}" alt="">`
+    : `<div class="noicon" style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.item_name || e.type_line)}</div>`;
+  const b = e.result && e.result.value_ex != null && v !== "VENDOR" ? `<span class="badge">${badge(e.result.value_ex)}</span>` : "";
+  return `<div class="cell ${v}${pend}${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style}">${inner}${b}</div>`;
+}
+function renderGrid(items) {
+  const tabs = new Map();
+  for (const e of data.items) {
+    const t = e.source === "listed" ? (e.stash || "?") : CLIP;
+    tabs.set(t, (tabs.get(t) || 0) + 1);
+  }
+  if (!tabs.size) return emptyHTML();
+  if (!tabs.has(tab)) tab = [...tabs.keys()].sort((a, b) => (a === CLIP) - (b === CLIP))[0];
+  let h = `<div class="tabs">${[...tabs].map(([t, n]) =>
+    `<button class="${t === tab ? "on" : ""}" data-tab="${esc(t)}">${t === CLIP ? "Copied items" : esc(t)}<span class="count">${n}</span></button>`).join("")}</div>`;
+  const inTab = items.filter(e => (e.source === "listed" ? (e.stash || "?") : CLIP) === tab);
+  if (tab === CLIP || inTab.some(e => e.x == null)) {
+    const sorted = [...inTab].sort((a, b) => b.id - a.id);
+    return h + `<div class="flow">${sorted.map(e => cellHTML(e, "")).join("")}</div>`;
+  }
+  const allInTab = data.items.filter(e => e.source === "listed" && (e.stash || "?") === tab);
+  const size = allInTab.some(e => e.x + e.w > 12 || e.y + e.h > 12) ? 24 : 12;
+  // Fit the whole tab on screen: below the tab buttons, within the content column.
+  const top = $("content").getBoundingClientRect().top + window.scrollY + 52;
+  const avail = Math.min(innerHeight - top - 16, $("content").clientWidth);
+  const c = Math.max(22, Math.min(64, Math.floor(avail / size)));
+  h += `<div class="grid" style="width:${c * size + 1}px;height:${c * size + 1}px;background-size:${c}px ${c}px">`;
+  h += inTab.map(e => cellHTML(e, `left:${e.x * c}px;top:${e.y * c}px;width:${e.w * c}px;height:${e.h * c}px`)).join("");
+  return h + `</div>`;
+}
+function renderList(items) {
+  if (!data.items.length) return emptyHTML();
+  const sorted = [...items].sort((a, b) => {
+    const va = isPending(a) && !a.result ? -1 : ORDER[verdictOf(a)], vb = isPending(b) && !b.result ? -1 : ORDER[verdictOf(b)];
+    if (va !== vb) return va - vb;
+    return ((b.result && b.result.value_ex) || 0) - ((a.result && a.result.value_ex) || 0) || b.id - a.id;
+  });
+  return `<table><thead><tr><th></th><th>Verdict</th><th>Item</th><th class="num">Value</th><th>Confidence</th><th>Listings</th><th>Where</th></tr></thead><tbody>
+    ${sorted.map(e => {
+      const r = e.result, v = verdictOf(e);
+      return `<tr class="row ${v}" data-id="${e.id}">
+        <td class="icon">${e.icon ? `<img src="${esc(e.icon)}" alt="">` : ""}</td>
+        <td><span class="verdict v-${r ? v : "pending"}">${r ? v : (e.state === "pricing" ? "pricing…" : "queued")}</span></td>
+        <td style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.name)}</td>
+        <td class="num">${r ? money(r.value_ex) : "–"}</td><td>${r ? esc(r.confidence || "–") : ""}</td>
+        <td>${r ? r.listings : ""}</td><td class="stat">${e.source === "listed" ? esc(e.stash) : "copied"}</td></tr>`;
+    }).join("")}</tbody></table>`;
+}
+function emptyHTML() {
+  return `<div class="empty"><p><b>Nothing yet.</b></p>
+    <p>Either hover items in game and press <b>Ctrl+C</b>: each copy shows up here and gets priced.</p>
+    <p>Or set <code>account_name</code> (and optionally <code>listed_stash_names</code>) in config.toml and keep your
+    dump items in a stash tab that is listed on the trade site. New items there get picked up automatically.</p></div>`;
+}
+function render() {
+  const items = visible(data.items);
+  $("content").innerHTML = view === "grid" ? renderGrid(items) : renderList(items);
+  $("viewGrid").classList.toggle("on", view === "grid"); $("viewList").classList.toggle("on", view === "list");
+  renderDetail();
+}
+
+/* ---------- events ---------- */
+$("content").addEventListener("mousemove", ev => {
+  const el = ev.target.closest("[data-id]");
+  const e = el && byId.get(+el.dataset.id);
+  if (e && e.id !== selected) showTip(ev, e); else hideTip();
+});
+$("content").addEventListener("mouseleave", hideTip);
+$("content").addEventListener("click", ev => {
+  const t = ev.target.closest("[data-tab]");
+  if (t) { tab = t.dataset.tab; localStorage.setItem("tab", tab); render(); return; }
+  const el = ev.target.closest("[data-id]");
+  if (el) { selected = +el.dataset.id; hideTip(); render(); }
+});
+async function post(url) { await fetch(url, { method: "POST" }); refresh(true); }
+$("viewGrid").onclick = () => { view = "grid"; localStorage.setItem("view", view); render(); };
+$("viewList").onclick = () => { view = "list"; localStorage.setItem("view", view); render(); };
+$("hideVendor").onchange = render;
+$("recheckAll").onclick = () => confirm("Price every item again? This uses trade searches (GGG allows ~600 per 6 hours).") && post("/api/recheck");
+$("clear").onclick = () => confirm("Remove all items from the list? (Listed items come back at the next dump tab check.)") && post("/api/clear");
+$("pollBtn").onclick = () => post("/api/poll");
+addEventListener("resize", render);
+
+async function refresh(force) {
   try {
     const res = await fetch("/api/items");
-    const data = await res.json();
-    divine = data.status.divine_ex;
-    document.getElementById("league").textContent = data.status.league;
-    document.getElementById("divine").textContent = divine ? fmt(divine) : "?";
-    document.getElementById("queued").textContent = data.status.queued;
-    document.getElementById("limit").textContent = data.status.rate_limit || "";
-    const hide = document.getElementById("hideVendor").checked;
-    const items = data.items
-      .filter(e => !(hide && e.result && e.result.verdict === "VENDOR"))
-      .sort((a, b) => {
-        const va = a.result ? order[a.result.verdict] : -1, vb = b.result ? order[b.result.verdict] : -1;
-        if (va !== vb) return va - vb;
-        return ((b.result && b.result.value_ex) || 0) - ((a.result && a.result.value_ex) || 0) || b.id - a.id;
-      });
-    document.getElementById("rows").innerHTML = items.map(row).join("");
-    document.getElementById("empty").style.display = data.items.length ? "none" : "block";
-  } catch (err) { document.getElementById("limit").textContent = "lost connection to poe2pricer"; }
+    const parsed = await res.json();
+    const s = parsed.status;
+    const text = JSON.stringify(parsed.items) + s.divine_ex;
+    $("league").textContent = s.league;
+    const rates = [];
+    if (s.divine_ex) rates.push(`1 div ≈ <b>${fmt(s.divine_ex)}</b> ex`);
+    if (s.chaos_ex) rates.push(`1 chaos ≈ <b>${fmt(s.chaos_ex)}</b> ex`);
+    $("rates").innerHTML = rates.join(" · ");
+    $("queued").textContent = s.queued;
+    $("budget").textContent = s.budget || "";
+    $("limit").textContent = s.rate_limit || "";
+    $("poller").textContent = s.poller || "";
+    $("pollBtn").style.display = s.polling ? "" : "none";
+    if (text === lastJson && !force) return;   // nothing changed: don't disturb hover/scroll
+    lastJson = text;
+    data = parsed;
+    byId = new Map(data.items.map(e => [e.id, e]));
+    if (hovered != null) { const e = byId.get(hovered); if (e) $("tip").innerHTML = tooltipHTML(e); else hideTip(); }
+    render();
+  } catch (err) { $("limit").textContent = "lost connection to poe2pricer"; }
 }
-async function removeItem(id) { await fetch(`/api/remove/${id}`, { method: "POST" }); refresh(); }
-document.getElementById("clear").onclick = async () => { await fetch("/api/clear", { method: "POST" }); refresh(); };
-document.getElementById("hideVendor").onchange = refresh;
-refresh(); setInterval(refresh, 1500);
+refresh(true); setInterval(refresh, 1500);
 </script>
 </body>
 </html>

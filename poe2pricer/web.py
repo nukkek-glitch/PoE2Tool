@@ -6,15 +6,18 @@ import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlparse
 
 from .paths import read_resource
-from .store import Store
+
+if TYPE_CHECKING:
+    from .__main__ import App
 
 log = logging.getLogger(__name__)
 
 
-def make_server(host: str, port: int, store: Store, status: Callable[[], dict]) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
     page = read_resource("static/index.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -33,10 +36,11 @@ def make_server(host: str, port: int, store: Store, status: Callable[[], dict]) 
             self._send(200, json.dumps(obj).encode(), "application/json")
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html"):
                 self._send(200, page, "text/html; charset=utf-8")
-            elif self.path == "/api/items":
-                self._json({"items": store.snapshot(), "status": status()})
+            elif path == "/api/items":
+                self._json({"items": app.store.snapshot(), "status": app.status()})
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -46,22 +50,37 @@ def make_server(host: str, port: int, store: Store, status: Callable[[], dict]) 
             if origin and not origin.startswith((f"http://{host}:{port}", f"http://localhost:{port}")):
                 self._send(403, b"forbidden", "text/plain")
                 return
-            if self.path == "/api/clear":
-                store.clear()
-                self._json({"ok": True})
-            elif self.path.startswith("/api/remove/"):
+            url = urlparse(self.path)
+            parts = url.path.strip("/").split("/")  # ["api", action, optional id]
+            if len(parts) < 2 or parts[0] != "api":
+                self._send(404, b"not found", "text/plain")
+                return
+            action = parts[1]
+            entry_id = None
+            if len(parts) > 2:
                 try:
-                    store.remove(int(self.path.rsplit("/", 1)[1]))
+                    entry_id = int(parts[2])
                 except ValueError:
-                    pass
-                self._json({"ok": True})
+                    self._send(400, b"bad id", "text/plain")
+                    return
+            if action == "clear":
+                source = parse_qs(url.query).get("source", [None])[0]
+                app.store.clear(source)
+            elif action == "remove" and entry_id is not None:
+                app.store.remove(entry_id)
+            elif action == "recheck":
+                app.recheck(entry_id)
+            elif action == "poll":
+                app.poll_now()
             else:
                 self._send(404, b"not found", "text/plain")
+                return
+            self._json({"ok": True})
 
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve_in_background(host: str, port: int, store: Store, status: Callable[[], dict]) -> ThreadingHTTPServer:
-    server = make_server(host, port, store, status)
+def serve_in_background(host: str, port: int, app: "App") -> ThreadingHTTPServer:
+    server = make_server(host, port, app)
     threading.Thread(target=server.serve_forever, daemon=True, name="web").start()
     return server

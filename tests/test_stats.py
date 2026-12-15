@@ -51,8 +51,11 @@ def test_known_stat_id_wins():
 
 
 def test_pseudo_lookup_and_totals():
-    assert cat.find_pseudo("total elemental resistance").id == "pseudo.pseudo_total_elemental_resistance"
-    assert cat.find_pseudo("total maximum life").id == "pseudo.pseudo_total_life"
+    assert cat.total_resistance_pseudo().id == "pseudo.pseudo_total_elemental_resistance"
+    assert cat.total_life_pseudo().id == "pseudo.pseudo_total_life"
+    # text lookup alone must not land on the "count of resistance mods" decoy
+    assert cat.find_pseudo("+#% total Elemental Resistance").id == "pseudo.pseudo_total_elemental_resistance"
+    assert cat.find_pseudo("# total Elemental Resistances").id == "pseudo.pseudo_count_elemental_resistances"
     item = Item(mods=[Mod("+20% to Cold Resistance", "implicit"), Mod("+38% to Fire Resistance"),
                       Mod("+10% to all Elemental Resistances"), Mod("+12% to Fire and Lightning Resistances"),
                       Mod("+87 to maximum Life"), Mod("+21 to Dexterity")])

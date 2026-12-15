@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+
+
+DEFAULT_IGNORED_STATS = (
+    "light radius",
+    "stun threshold",
+    "attribute requirements",
+    "thorns",
+    "mana regeneration rate",
+    "per enemy killed",
+)
 
 
 @dataclass
@@ -33,13 +43,23 @@ class Config:
     min_listings: int = 3
     # Stat filters use (rolled value * ratio) as the minimum.
     stat_min_ratio: float = 0.85
-    # Hard cap on trade searches spent on one item (search requests are the scarce resource).
-    max_searches_per_item: int = 3
+    # Hard cap on trade searches spent on one item. Searches are the scarce resource:
+    # GGG allows about 600 per 6 hours per IP.
+    max_searches_per_item: int = 2
+    # Modifiers whose text contains any of these are left out of rare/magic searches.
+    # They rarely change the price, but requiring them shrinks the pool of comparable
+    # items to a few overpriced ones. Edit to taste.
+    ignored_stats: list = field(default_factory=lambda: list(DEFAULT_IGNORED_STATS))
     # Normal (white) items below this item level are not priced at all.
     price_normal_bases_min_ilvl: int = 82
 
-    # `listed` source: only price items in a stash tab with this name ("" = all tabs).
-    listed_stash_name: str = ""
+    # Dump-tab monitoring (needs account_name). Your listed items are checked every
+    # this many minutes (0 = off); new ones get priced, gone ones removed.
+    listed_poll_minutes: int = 10
+    # Only items in stash tabs with these names ([] = every tab with listings).
+    listed_stash_names: list = field(default_factory=list)
+    # Re-price items automatically once their price is this old (0 = only on request).
+    reprice_after_hours: float = 12.0
 
     web_host: str = "127.0.0.1"
     web_port: int = 8765
@@ -55,6 +75,10 @@ def load_config(path: str | Path | None) -> Config:
         return cfg
     with p.open("rb") as fh:
         data = tomllib.load(fh)
+    # Keys from older versions of the config template.
+    old_tab = data.pop("listed_stash_name", None)
+    if old_tab and "listed_stash_names" not in data:
+        data["listed_stash_names"] = [old_tab]
     known = {f.name: f.type for f in fields(Config)}
     unknown = set(data) - set(known)
     if unknown:
@@ -63,7 +87,10 @@ def load_config(path: str | Path | None) -> Config:
         current = getattr(cfg, key)
         if isinstance(current, float) and isinstance(value, int):
             value = float(value)
-        if type(value) is not type(current):
+        if key in ("ignored_stats", "listed_stash_names"):
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"Config key {key!r} should be a list of strings")
+        elif type(value) is not type(current):
             raise ValueError(f"Config key {key!r} should be {type(current).__name__}, got {type(value).__name__}")
         setattr(cfg, key, value)
     return cfg

@@ -6,8 +6,8 @@ Strategy per item type (cheapest first, because search requests are the bottlene
   -> bulk exchange endpoint, priced per unit and multiplied by stack size
 * uniques -> search by name + base
 * rares / magic -> search by base type + the item's stat rolls (min = roll * stat_min_ratio),
-  folding resistances and life into pseudo totals; if too few results, require
-  fewer of the stats to match (count group), up to max_searches_per_item searches
+  folding resistances and life into pseudo totals and leaving out filler stats
+  (config `ignored_stats`). If nothing at all matches, require one stat fewer.
 * normal items -> base type + item level, only above price_normal_bases_min_ilvl
 
 All prices are normalised to exalted orbs.
@@ -31,8 +31,6 @@ log = logging.getLogger(__name__)
 BASE_CURRENCY = "exalted"
 RATE_TTL = 30 * 60
 PRICE_CACHE_TTL = 20 * 60
-# Stats with no effect on price that just make queries too narrow.
-_IGNORED_STAT_WORDS = ("light radius", "stun threshold", "attribute requirements", "thorns")
 
 
 @dataclass
@@ -49,25 +47,47 @@ class PriceResult:
     notes: list[str] = field(default_factory=list)
     trade_url: str = ""
     searches_used: int = 0
+    # The listings the estimate was based on, so you can see *why*:
+    # [{"amount": 2, "currency": "exalted", "ex": 2.0, "account": "x#1", "indexed": "..."}]
+    comparables: list[dict] = field(default_factory=list)
+    priced_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "PriceResult":
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
 
-def estimate(prices: list[float]) -> tuple[float, float, int] | None:
-    """(typical, lowest believable, count) from asking prices.
 
-    Very low outliers are usually bait/price-fixing listings that never sell, so
-    anything under half the median of the cheapest five is discarded before
-    taking the median of what remains (again of the cheapest five).
+def estimate(prices: list[float], instant: bool) -> tuple[float, float, int] | None:
+    """(typical, low, count) from asking prices (in exalted).
+
+    Instant-buyout listings can really be bought at that price, so the cheapest
+    ones are the market: to sell, you have to compete with them. The estimate is
+    the median of the cheapest three.
+
+    Whisper (in-person) listings are different: the cheapest are often bait or
+    AFK sellers. Prices under half the median of the cheapest ten are dropped
+    first, then the median of the cheapest five is used.
     """
     p = sorted(x for x in prices if x and x > 0)
     if not p:
         return None
-    head = p[:10]
-    ref = statistics.median(head[:5])
-    kept = [x for x in head if x >= ref * 0.5] or head
+    if instant:
+        return statistics.median(p[:3]), p[0], len(p)
+    ref = statistics.median(p[:10])
+    kept = [x for x in p if x >= ref * 0.5] or p
     return statistics.median(kept[:5]), kept[0], len(p)
+
+
+def robust_ratio(ratios: list[float]) -> float:
+    """Typical exchange ratio from sorted offers, ignoring a cluster of bait offers at the bottom."""
+    head = sorted(ratios)[:20]
+    ref = statistics.median(head)
+    kept = [r for r in head if r >= ref * 0.6] or head
+    return statistics.median(kept[:7])
 
 
 class Pricer:
@@ -79,6 +99,10 @@ class Pricer:
         self._bases: list[str] | None = None
         self._rates: dict[str, tuple[float | None, float]] = {}
         self._cache: dict[str, tuple[float, PriceResult]] = {}
+
+    @property
+    def instant(self) -> bool:
+        return self.cfg.listing_status == "securable"
 
     # --------------------------------------------------------------- catalogs
     @property
@@ -119,24 +143,8 @@ class Pricer:
         item.base_type = item.type_line
 
     # ------------------------------------------------------------- currency
-    def rate(self, currency: str) -> float | None:
-        """Value of one unit of `currency` in exalted orbs."""
-        if currency == BASE_CURRENCY:
-            return 1.0
-        cached = self._rates.get(currency)
-        if cached and time.time() - cached[1] < RATE_TTL:
-            return cached[0]
-        try:
-            unit = self._exchange_unit_price(currency)
-        except TradeAPIError as exc:
-            log.warning("could not get exchange rate for %s: %s", currency, exc)
-            unit = None
-        # Cache failures too, so one odd currency doesn't cost a request per listing.
-        self._rates[currency] = (unit[0] if unit else None, time.time())
-        return unit[0] if unit else None
-
-    def _exchange_unit_price(self, want: str) -> tuple[float, int, str] | None:
-        """(exalted per unit, offers used, search id) from the bulk exchange."""
+    def exchange_ratios(self, want: str) -> tuple[list[float], str]:
+        """Sorted exalted-per-unit ratios of current bulk offers for `want`, and the search id."""
         data = self.api.exchange(have=[BASE_CURRENCY], want=[want])
         ratios = []
         for entry in (data.get("result") or {}).values():
@@ -147,11 +155,29 @@ class Pricer:
                 if get.get("stock") is not None and get["stock"] < get["amount"]:
                     continue
                 ratios.append(pay["amount"] / get["amount"])
-        if not ratios:
-            return None
-        ratios.sort()
-        kept = ratios[:5]
-        return statistics.median(kept), len(ratios), data.get("id", "")
+        return sorted(ratios), data.get("id", "")
+
+    def rate(self, currency: str) -> float | None:
+        """Value of one unit of `currency` in exalted orbs."""
+        if currency == BASE_CURRENCY:
+            return 1.0
+        cached = self._rates.get(currency)
+        if cached and time.time() - cached[1] < RATE_TTL:
+            return cached[0]
+        try:
+            ratios, _ = self.exchange_ratios(currency)
+            value = robust_ratio(ratios) if ratios else None
+        except TradeAPIError as exc:
+            log.warning("could not get exchange rate for %s: %s", currency, exc)
+            value = None
+        # Cache failures too, so one odd currency doesn't cost a request per listing.
+        self._rates[currency] = (value, time.time())
+        return value
+
+    def cached_rate(self, currency: str) -> float | None:
+        """Rate if already known; never makes a request."""
+        cached = self._rates.get(currency)
+        return cached[0] if cached else None
 
     def listing_price_ex(self, listing: dict) -> float | None:
         price = (listing or {}).get("price") or {}
@@ -194,18 +220,23 @@ class Pricer:
 
     # ------------------------------------------------------------ strategies
     def _price_exchange(self, item: Item, static_id: str) -> PriceResult:
-        unit = self._exchange_unit_price(static_id)
-        if unit is None:
+        ratios, sid = self.exchange_ratios(static_id)
+        if not ratios:
             return PriceResult(status="no_data", method="exchange",
                                notes=["no bulk exchange offers for exalted orbs"], searches_used=1)
-        per, offers, sid = unit
+        per = robust_ratio(ratios)
+        offers = len(ratios)
         return PriceResult(status="ok", method="exchange", unit_ex=per, value_ex=per * item.stack_size,
-                           low_ex=per * item.stack_size, listings=offers, total_matches=offers,
+                           low_ex=ratios[0] * item.stack_size, listings=offers, total_matches=offers,
                            confidence="high" if offers >= 5 else "medium" if offers >= 2 else "low",
-                           trade_url=self.api.exchange_url(sid) if sid else "", searches_used=1)
+                           trade_url=self.api.exchange_url(sid) if sid else "", searches_used=1,
+                           comparables=[{"amount": round(r, 3), "currency": "exalted", "ex": r}
+                                        for r in ratios[:10]])
 
     def _base_query(self, item: Item, rarity: str | None) -> dict:
-        q: dict[str, Any] = {"status": {"option": self.cfg.listing_status}, "type": item.base_type, "filters": {}}
+        # The trade website always sends a (possibly empty) stats group; do the same.
+        q: dict[str, Any] = {"status": {"option": self.cfg.listing_status}, "type": item.base_type,
+                             "stats": [{"type": "and", "filters": []}], "filters": {}}
         if rarity:
             q["filters"]["type_filters"] = {"filters": {"rarity": {"option": rarity}}}
         q["filters"]["misc_filters"] = {"filters": {"corrupted": {"option": "true" if item.corrupted else "false"}}}
@@ -227,16 +258,20 @@ class Pricer:
             res.notes.append("gem level and quality were not part of the search")
         return res
 
-    def _stat_filters(self, item: Item) -> tuple[list[dict], list[str], int]:
-        """(filters, unmatched mod texts, number of mods considered)."""
+    def _is_ignored(self, norm_text: str) -> bool:
+        return any(w.lower() in norm_text for w in self.cfg.ignored_stats)
+
+    def _stat_filters(self, item: Item) -> tuple[list[dict], list[str], list[str], int]:
+        """(filters, unmatched mod texts, ignored mod texts, number of mods considered)."""
         cat = self.stats
         filters: list[dict] = []
         unmatched: list[str] = []
+        ignored: list[str] = []
         ratio = self.cfg.stat_min_ratio
 
         res, life, folded = pseudo_totals(item)
-        res_pseudo = cat.find_pseudo("total elemental resistance")
-        life_pseudo = cat.find_pseudo("total maximum life")
+        res_pseudo = cat.total_resistance_pseudo()
+        life_pseudo = cat.total_life_pseudo()
         use_res = res > 0 and res_pseudo is not None
         use_life = life > 0 and life_pseudo is not None
         if use_res:
@@ -252,7 +287,8 @@ class Pricer:
                 if (is_res and use_res) or (not is_res and use_life):
                     considered += 1
                     continue
-            if any(w in norm for w in _IGNORED_STAT_WORDS):
+            if self._is_ignored(norm):
+                ignored.append(mod.text)
                 continue
             considered += 1
             match = cat.match(mod, prefer_local=item.has_local_mods)
@@ -265,19 +301,18 @@ class Pricer:
                 f["value"] = {"min": round(v, 2) if abs(v) < 10 else int(v)}
             if not any(x["id"] == f["id"] for x in filters):
                 filters.append(f)
-        return filters, unmatched, considered
+        return filters, unmatched, ignored, considered
 
     def _price_by_stats(self, item: Item) -> PriceResult:
-        filters, unmatched, considered = self._stat_filters(item)
+        filters, unmatched, ignored, considered = self._stat_filters(item)
         if not filters:
             return PriceResult(status="no_data", method="stats",
                                notes=["no modifiers could be matched to trade stats"] +
                                      [f"unmatched: {t}" for t in unmatched])
         rarity = "rare" if item.rarity == "Rare" else "magic"
         n = len(filters)
-        # Required matches per attempt: all, then n-1, n-2 ... never fewer than 2 (or 1 if only 1 filter).
         floor = min(n, 2)
-        attempts = list(range(n, floor - 1, -1))[: self.cfg.max_searches_per_item]
+        attempts = list(range(n, floor - 1, -1))[: max(1, self.cfg.max_searches_per_item)]
         best: PriceResult | None = None
         searches = 0
         for required in attempts:
@@ -289,6 +324,7 @@ class Pricer:
             searches += res.searches_used
             if required < n:
                 res.notes.append(f"relaxed: comparables match {required} of {n} stat filters")
+                res.confidence = "low"
             best = res
             # Only relax when nothing comparable exists: relaxed matches lack some of
             # this item's stats and would drag the estimate down.
@@ -296,6 +332,8 @@ class Pricer:
                 break
         assert best is not None
         best.searches_used = searches
+        if ignored:
+            best.notes.append("left out as filler: " + "; ".join(ignored))
         if unmatched:
             best.notes.extend(f"not used in search: {t}" for t in unmatched)
             if considered and len(unmatched) / considered > 0.3:
@@ -313,34 +351,44 @@ class Pricer:
             cached = hit[1]
             per = cached.unit_ex
             return PriceResult(**{**cached.to_dict(), "notes": list(cached.notes), "searches_used": 0,
-                                  "value_ex": per * item.stack_size if per is not None else None})
+                                  "value_ex": per * item.stack_size if per is not None else None,
+                                  "low_ex": (cached.low_ex / max(1, cached_stack(cached)) * item.stack_size)
+                                  if cached.low_ex is not None else None})
         log.debug("search %s", body)
         try:
             data = self.api.search(body)
-        except TradeAPIError as exc:
+        except TradeAPIError:
             log.warning("query rejected: %s", body)
-            raise exc
+            raise
         sid, ids, total = data.get("id", ""), data.get("result") or [], data.get("total", 0)
         url = self.api.search_url(sid) if sid else ""
         if not ids:
             res = PriceResult(status="no_data", method=method, trade_url=url, searches_used=1)
             self._cache[cache_key] = (time.time(), res)
             return res
-        fetched = self.api.fetch(ids[:10], sid)
+        # 20 listings: enough to see the price floor, and only two fetch requests.
+        fetched = self.api.fetch(ids[:20], sid)
         own = self.cfg.account_name.strip().lower()
-        prices, seen_accounts = [], set()
+        prices, comparables, seen_accounts = [], [], set()
         for r in fetched:
             listing = r.get("listing") or {}
-            acct = ((listing.get("account") or {}).get("name") or "").lower()
-            if own and acct == own:
+            acct = (listing.get("account") or {}).get("name") or ""
+            if own and acct.lower() == own:
                 continue
-            if acct in seen_accounts:
+            if r.get("id") and r.get("id") == item.item_id:
+                continue  # the very item being priced
+            if acct.lower() in seen_accounts:
                 continue  # one seller with ten copies should count once
-            seen_accounts.add(acct)
+            seen_accounts.add(acct.lower())
             p = self.listing_price_ex(listing)
-            if p is not None:
-                prices.append(p)
-        est = estimate(prices)
+            if p is None:
+                continue
+            prices.append(p)
+            price = listing.get("price") or {}
+            comparables.append({"amount": price.get("amount"), "currency": price.get("currency"),
+                                "ex": round(p, 2), "account": acct, "indexed": listing.get("indexed", "")})
+        comparables.sort(key=lambda c: c["ex"])
+        est = estimate(prices, self.instant)
         if est is None:
             res = PriceResult(status="no_data", method=method, trade_url=url, total_matches=total,
                               searches_used=1, notes=["matches found but none had a usable price"])
@@ -350,7 +398,7 @@ class Pricer:
                    "medium" if count >= self.cfg.min_listings else "low"
             res = PriceResult(status="ok", method=method, unit_ex=typical, value_ex=typical * item.stack_size,
                               low_ex=low * item.stack_size, listings=count, total_matches=total,
-                              confidence=conf, trade_url=url, searches_used=1)
+                              confidence=conf, trade_url=url, searches_used=1, comparables=comparables[:10])
         self._cache[cache_key] = (time.time(), res)
         return res
 
@@ -374,3 +422,9 @@ class Pricer:
             return self.rate("divine")
         except TradeAPIError:
             return None
+
+
+def cached_stack(r: PriceResult) -> int:
+    if r.unit_ex and r.value_ex:
+        return max(1, round(r.value_ex / r.unit_ex))
+    return 1

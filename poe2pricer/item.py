@@ -56,10 +56,22 @@ class Item:
     corrupted: bool = False
     mods: list[Mod] = field(default_factory=list)
     note: str = ""           # "~price 5 exalted" if present
-    stash_name: str = ""     # only for items from the trade API
+    properties: list[str] = field(default_factory=list)   # "Spirit: 143", "Armour: 210" ... for tooltips
+    requirements: str = ""
+    # Only known for items read from the trade site:
+    item_id: str = ""
+    icon: str = ""
+    w: int = 1
+    h: int = 1
+    stash_name: str = ""
+    x: int | None = None
+    y: int | None = None
+    indexed: str = ""        # when the listing was indexed
 
     @property
     def key(self) -> str:
+        if self.item_id:
+            return self.item_id
         return hashlib.sha1(self.raw.encode("utf-8")).hexdigest()[:16]
 
     @property
@@ -151,7 +163,11 @@ def _parse_body_line(item: Item, line: str) -> None:
     if line.startswith("Note:"):
         item.note = line.split(":", 1)[1].strip()
         return
-    if line.startswith("Requires") or _PROPERTY.match(line):
+    if line.startswith("Requires"):
+        item.requirements = line.split(":", 1)[1].strip() if ":" in line else line[len("Requires"):].strip()
+        return
+    if _PROPERTY.match(line):
+        item.properties.append(line)
         return
     if line.endswith(".") or line.startswith('"'):
         return  # descriptive / flavour text, never a modifier
@@ -189,6 +205,9 @@ def from_trade_json(data: dict, listing: dict | None = None) -> Item:
     item.corrupted = bool(data.get("corrupted", False))
     item.stack_size = int(data.get("stackSize") or 1)
     item.note = data.get("note") or ""
+    item.item_id = data.get("id") or ""
+    item.icon = data.get("icon") or ""
+    item.w, item.h = int(data.get("w") or 1), int(data.get("h") or 1)
     for prop in data.get("properties") or []:
         pname = strip_markup(prop.get("name", ""))
         values = prop.get("values") or []
@@ -197,6 +216,12 @@ def from_trade_json(data: dict, listing: dict | None = None) -> Item:
             item.quality = _to_int(first)
         elif pname == "Level" and item.rarity == "Gem":
             item.gem_level = _to_int(first)
+        text = _format_property(pname, values)
+        if text:
+            item.properties.append(text)
+    reqs = [_format_property(strip_markup(r.get("name", "")), r.get("values") or [])
+            for r in data.get("requirements") or []]
+    item.requirements = ", ".join(r for r in reqs if r)
     hashes = (data.get("extended") or {}).get("hashes") or {}
     for key, kind in _JSON_MOD_KEYS.items():
         texts = data.get(key) or []
@@ -210,6 +235,24 @@ def from_trade_json(data: dict, listing: dict | None = None) -> Item:
                     mods[idx].stat_id = stat_id
         item.mods.extend(mods)
     if listing:
-        item.stash_name = ((listing.get("stash") or {}).get("name")) or ""
+        stash = listing.get("stash") or {}
+        item.stash_name = stash.get("name") or ""
+        item.x, item.y = stash.get("x"), stash.get("y")
+        item.indexed = listing.get("indexed") or ""
+        price = listing.get("price") or {}
+        if price.get("amount") is not None:
+            item.note = f"{price.get('type', '~price')} {price.get('amount')} {price.get('currency', '')}".strip()
     item.raw = f"{data.get('id', '')}|{item.name}|{item.type_line}|{'|'.join(m.text for m in item.mods)}"
     return item
+
+
+def _format_property(name: str, values: list) -> str:
+    """Trade JSON property -> display text. Names may contain {0} placeholders."""
+    vals = [strip_markup(str(v[0])) for v in values if v]
+    if "{0}" in name:
+        for i, v in enumerate(vals):
+            name = name.replace("{%d}" % i, v)
+        return name
+    if not name:
+        return ", ".join(vals)
+    return f"{name}: {', '.join(vals)}" if vals else name

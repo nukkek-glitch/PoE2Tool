@@ -38,7 +38,6 @@ class _KindState:
 
 # Until the first response tells us the real rules, be very conservative.
 DEFAULT_RULES = [Rule(max_hits=1, period=4.0, penalty=0.0)]
-HISTORY_WINDOW = 3600.0
 
 
 def parse_rules(value: str) -> list[Rule]:
@@ -75,6 +74,8 @@ class RateLimiter:
         self._kinds: dict[str, _KindState] = {}
         # Human-readable status for the UI ("waiting 12s (trade search limit)").
         self.status: str = ""
+        # Latest server-reported (hits, max, period) per kind, for showing the budget.
+        self.server_state: dict[str, list[tuple[int, int, float]]] = {}
 
     def _state(self, kind: str) -> _KindState:
         st = self._kinds.get(kind)
@@ -87,7 +88,9 @@ class RateLimiter:
         now = self._clock()
         st = self._state(kind)
         wait = max(0.0, st.blocked_until - now)
-        while st.history and st.history[0] < now - HISTORY_WINDOW:
+        # Keep history as long as the longest rule (GGG has a 6-hour search rule).
+        window = max((r.period for r in st.rules), default=0.0)
+        while st.history and st.history[0] < now - window:
             st.history.popleft()
         for rule in st.rules:
             allowed = max(1, rule.max_hits - 1)  # keep one hit of headroom
@@ -118,10 +121,13 @@ class RateLimiter:
             st = self._state(kind)
             rule_names = [r.strip() for r in h.get("x-rate-limit-rules", "").split(",") if r.strip()]
             new_rules: list[Rule] = []
+            budget: list[tuple[int, int, float]] = []
             for name in rule_names:
                 rules = parse_rules(h.get(f"x-rate-limit-{name.lower()}", ""))
                 states = parse_state(h.get(f"x-rate-limit-{name.lower()}-state", ""))
                 new_rules.extend(rules)
+                for rule, (hits, _, _) in zip(rules, states):
+                    budget.append((hits, rule.max_hits, rule.period))
                 for hits, period, restricted in states:
                     if restricted > 0:
                         st.blocked_until = max(st.blocked_until, now + restricted)
@@ -132,6 +138,8 @@ class RateLimiter:
                         st.history.append(now)
             if new_rules:
                 st.rules = new_rules
+            if budget:
+                self.server_state[kind] = budget
             retry_after = h.get("retry-after")
             if retry_after:
                 try:
@@ -142,3 +150,13 @@ class RateLimiter:
                 st.blocked_until = max(st.blocked_until, now + 60.0)
             # Keep history sorted after padding.
             st.history = deque(sorted(st.history))
+
+
+    def budget_text(self, kind: str = "search") -> str:
+        """e.g. "searches: 29/600 per 6h" for the longest window GGG reported."""
+        state = self.server_state.get(kind)
+        if not state:
+            return ""
+        hits, max_hits, period = max(state, key=lambda t: t[2])
+        span = f"{period / 3600:g}h" if period >= 3600 else f"{period / 60:g}min" if period >= 60 else f"{period:g}s"
+        return f"{kind}es: {hits}/{max_hits} per {span}" if kind == "search" else f"{kind}: {hits}/{max_hits} per {span}"

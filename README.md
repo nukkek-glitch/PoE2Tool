@@ -4,30 +4,28 @@ A private helper for Path of Exile 2: it tells you which items in your loot are
 worth selling and which can go to the vendor, by checking them against the
 official trade site (pathofexile.com/trade2).
 
-## Why it doesn't just read your stash
+## Why it doesn't just log in and read your stash
 
-The original plan was: log in, read a "dump" stash tab through GGG's API, price
-everything automatically. **PoE2 doesn't allow that.** GGG's developer API
-reference still lists the stash endpoints as *"Account Stashes (PoE1 only)"*,
-and community tools report the same: no endpoint returns PoE2 stash contents,
-with OAuth or a session cookie. The only tools that do read PoE2 stashes read
-the game client's memory, and that risks your account. This tool doesn't do it.
+**PoE2 doesn't allow that.** GGG's developer API reference still lists the
+stash endpoints as *"Account Stashes (PoE1 only)"*. Sites that let you "log
+in with your GGG account" for PoE2 get your profile and characters, not your
+stash. The only tools that read private PoE2 stash tabs read the game client's
+memory, and that risks your account. This tool doesn't do it.
 
 So there are two ways to get items in:
 
-1. **Clipboard sweep (`watch`, recommended).** Open your dump tab, hover each
-   item and press **Ctrl+C**. That's about one second per item, with no menus
-   and no waiting. The tool picks every copy up from the clipboard and prices
-   it in the background. A local results page sorts everything into
-   SELL / MAYBE / CHECK / VENDOR. It's the same mechanism that Exiled Exchange 2
-   and Sidekick use, and it's within GGG's rules: you press one key per item
-   and nothing presses keys for you.
-2. **Listed items (`listed`, experimental).** Items you list in a Merchant tab
-   are searchable on the trade site by account name, with full item data. If
-   your dump tab is a Merchant tab with a placeholder price nobody would pay,
-   this prices the whole tab with no clicking. I couldn't test this against the
-   live site. Also, a mispriced placeholder can actually be bought, so use an
-   absurd price.
+1. **Dump tab (automatic).** Items in a stash tab that is listed on the trade
+   site are searchable by account name, with full item data: icon, size, the
+   item's position in the tab and the tab's name. Keep a listed "dump" tab,
+   throw loot into it, and the tool checks it every few minutes. New items get
+   priced, sold or removed items drop off, and the page shows the tab as a
+   grid. See "Setting up the dump tab" below.
+2. **Clipboard (Ctrl+C).** Hover an item in game and press Ctrl+C. The tool
+   picks the copy up from the clipboard and prices it. This works for any item
+   anywhere, including your inventory. It's the same mechanism as Exiled
+   Exchange 2 and Sidekick: one keypress per item, nothing automated.
+
+Both run at the same time when you start the exe.
 
 ## Install (Windows, .exe)
 
@@ -82,12 +80,46 @@ Double-click the exe, or run:
 poe2pricer watch
 ```
 
-A browser tab opens at http://127.0.0.1:8765. In game, open the dump tab and
-Ctrl+C every item. Results fill in as they're priced. Each priced item has a
-**trade ↗** link that opens the exact search used, so you can check the
-comparables yourself before you list anything.
+A browser tab opens at http://127.0.0.1:8765.
 
-Other commands:
+- **Stash view** shows the dump tab as a grid, with each item where it sits
+  in game, coloured by verdict and with its value in the corner. Hover an item
+  for a game-style tooltip with its stats, the price, and **the listings the
+  price is based on**. Click an item to pin it; from there you can open the
+  exact trade search, recheck it, or remove it.
+- **List view** shows everything sorted by verdict and value.
+- **Copied items** holds what came in via Ctrl+C.
+
+Results are saved in `.cache/items.json` next to the exe, so you can close the
+tool and come back later. **Recheck** (one item, or all) prices again. Prices
+older than `reprice_after_hours` are refreshed automatically.
+
+### Setting up the dump tab
+
+1. In `config.toml`, set `account_name` to your full account name including
+   the number, e.g. `"Exile#1234"`. It's shown on your pathofexile.com profile,
+   and next to your listings on the trade site.
+2. In game, make one stash tab public (listed for trade) with a **placeholder
+   price nobody will pay**, e.g. `~price 999 divine` as the tab name or price.
+   Anything you throw in it is then listed, and the tool can see it. With a
+   Merchant tab (instant buyout), someone *can* buy at that price, so make it
+   absurd.
+3. Put the tab's name in `listed_stash_names`, e.g. `["Dump"]`, so the tool
+   ignores your real sales tabs. Leave it as `[]` to watch every listed tab.
+4. Run `poe2pricer.exe diagnose`. Its last line shows how many listings it
+   sees for your account and which tab names they're in.
+
+Things to know:
+
+- **New items show up after a few minutes,** because the trade site indexes
+  stash changes with a delay. The tool checks every `listed_poll_minutes`
+  (default 10), or click **Check dump tab now**.
+- **The trade site returns at most 100 of an account's listings.** If you
+  have more than that listed across all tabs, the page header says so, and
+  some dump items may not be seen.
+- **Each check costs one search, plus one request per 10 new items.**
+
+### Other commands
 
 ```bash
 poe2pricer price items.txt
@@ -100,40 +132,51 @@ only `====`.
 poe2pricer listed
 ```
 
-This is the experimental listed-items source. Add `-v` to any command to see
-every trade query in the log.
+This only watches the dump tab and ignores the clipboard. Add `-v` to any
+command to see every trade query in the log.
 
 ## How items are priced
 
 | Item | Method |
 |---|---|
-| Currency, stackables, waystones (anything in the trade site's bulk-exchange list) | Bulk exchange: median of the 5 cheapest offers per unit, multiplied by stack size |
+| Currency, stackables, waystones (anything in the trade site's bulk-exchange list) | Bulk exchange offers per unit, multiplied by stack size |
 | Uniques | Search by name and base. **Rolls are ignored**, so a perfect roll and a bad roll get the same price |
-| Rares, magic items | Search by base type plus every modifier, with minimum = 85 % of your roll. Resistances and life are folded into "total" pseudo stats, so +40 fire / +40 cold matches +40 fire / +40 lightning. If nothing matches, it retries requiring one fewer modifier, at most 3 searches |
+| Rares, magic items | Search by base type plus the item's modifiers, with minimum = 85 % of your roll. Resistances and life are folded into "total" pseudo stats, so +40 fire / +40 cold matches +40 fire / +40 lightning. **Filler modifiers are left out**: `ignored_stats` in config.toml, e.g. mana regeneration and light radius. Requiring them shrinks the comparables down to a few overpriced items. If nothing matches, it retries with one modifier fewer |
 | White bases | Base type and item level, only for item level ≥ 82 |
 | Unidentified rares | Not priced (CHECK) |
 
-All prices are converted to exalted orbs using live exchange rates. From the
-cheapest 10 listings, it drops bait listings (under half the median of the
-cheapest five) and counts one listing per seller. The estimate is the median
-of the cheapest five that remain. Your own listings are excluded.
+All prices are converted to exalted orbs using live exchange rates. The rate
+ignores clusters of bait offers at the cheap end.
+
+**The estimate itself** depends on `listing_status`:
+
+- **`securable` (instant buyout, the default).** Those listings can really be
+  bought at that price, so the cheapest ones *are* the market: to sell, you
+  have to compete with them. The estimate is the median of the cheapest three
+  comparables, one per seller, excluding your own.
+- **Any other status (whisper listings).** The cheapest listings are often
+  bait or AFK sellers, so very low outliers are dropped first.
+
+The hover tooltip lists the comparables behind every estimate. If a price
+looks wrong, check whether those listings really are comparable, and adjust
+`ignored_stats` or `stat_min_ratio`.
 
 ## Limits you should know about
 
-- **Speed is limited by GGG, not by this tool.** Trade searches are heavily
-  rate limited, on the order of a few searches per 10 seconds and a few dozen
-  per 5 minutes; the exact numbers come from the response headers. A rare
-  takes 1–3 searches, plus listing fetches. Expect roughly **5–10 items per
-  minute** in practice. Currency and repeat uniques are faster: exchange
-  lookups are cheap and results are cached for 20 minutes. The limiter stays
-  one request under every limit GGG reports, because going over earns a
-  lockout that grows the more you do it. Using the trade website in your
-  browser at the same time uses the same limit.
-- **Rare pricing is a heuristic.** These are asking prices, not sale prices,
-  and "similar rare" is fuzzy. Treat SELL as "worth a look". A rare with no
-  comparables lands on VENDOR. That's usually right, but a genuinely rare
-  combination can also have no comparables. Low-confidence results show as
-  CHECK.
+- **Searches are the scarce resource.** GGG's limits allow roughly 5 per
+  10 seconds, 15 per minute, 30 per 5 minutes, and **600 per 6 hours**. The
+  page header shows how much of the 6-hour allowance is used. A rare takes 1–2
+  searches, so the long-run ceiling is about 300–600 items per 6 hours, fewer
+  if you also use the trade website, which shares the same allowance.
+  Currency and repeat uniques are cheaper: exchange lookups are separate, and
+  results are cached for 20 minutes. The limiter stays one request under every
+  limit, because going over earns a lockout that grows the more you do it.
+- **Rare pricing is a heuristic.** These are asking prices, and "similar rare"
+  is fuzzy: the tool doesn't know that one modifier is worth more than
+  another, except through the filler list. Treat SELL as "worth a look". A
+  rare with no comparables lands on VENDOR. That's usually right, but a
+  genuinely rare combination can also have no comparables. Low-confidence
+  results show as CHECK.
 - **English game client only.** The clipboard parser expects English item text.
 - **The trade endpoints are undocumented.** Every price checker uses them,
   but GGG doesn't officially support them. The tool sends an identifying
@@ -141,18 +184,15 @@ of the cheapest five that remain. Your own listings are excluded.
 
 ## Untested assumptions
 
-I wrote this without access to the live trade API: it refuses requests from
-cloud servers. The query and response formats follow the trade site's known
-behaviour and other open-source tools. If something is off, it'll most likely
-be one of these, and `poe2pricer -v diagnose` or `-v watch` shows the exact
-query and error:
+The trade API refuses requests from the server this was developed on, so the
+dump-tab source has only been tested against recorded-format fake data. The
+assumptions most likely to need adjusting:
 
+- That the account filter returns all of an account's listings, and that
+  `listing.stash` carries the tab name and position. `diagnose` shows both.
 - The `misc_filters.corrupted` filter name in trade2 queries.
-- The pseudo stat texts ("total Elemental Resistance", "total maximum Life").
-  `diagnose` prints whether they were found.
-- Whether the trade site accepts requests from a non-browser client without
-  `poesessid`.
-- Everything in the `listed` source.
+
+`poe2pricer -v watch` logs every query and error.
 
 ## Development
 

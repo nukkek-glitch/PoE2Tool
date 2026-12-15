@@ -32,12 +32,34 @@ min_listings = 3
 
 # Rares: search for items with at least this fraction of each of your rolls.
 stat_min_ratio = 0.85
-# Most trade searches to spend on a single item.
-max_searches_per_item = 3
+# Most trade searches to spend on a single item. GGG allows ~600 searches
+# per 6 hours, so keep this low.
+max_searches_per_item = 2
+
+# Rare/magic modifiers containing any of these words are left out of the
+# search: they rarely move the price, but requiring them shrinks the pool of
+# comparable items down to a few overpriced ones. Add your own as you learn.
+ignored_stats = [
+  "light radius",
+  "stun threshold",
+  "attribute requirements",
+  "thorns",
+  "mana regeneration rate",
+  "per enemy killed",
+]
 # White items below this item level are not priced.
 price_normal_bases_min_ilvl = 82
 
-# `listed` command only: restrict to one stash tab by name ("" = all).
-listed_stash_name = ""
+# ---- Dump tab monitoring -------------------------------------------------
+# Put items in a stash tab that is listed on the trade site (a public tab or
+# Merchant tab with a placeholder price) and they get priced automatically.
+# Requires account_name above. Check every N minutes (0 = off):
+listed_poll_minutes = 10
+# Only these tab names; [] means every tab that has listings.
+# Example: listed_stash_names = ["Dump"]
+listed_stash_names = []
+# Re-price items automatically once their price is this many hours old
+# (0 = only when you press Recheck).
+reprice_after_hours = 12.0
 
 web_port = 8765

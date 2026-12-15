@@ -1,7 +1,8 @@
 """Command line entry point.
 
-    poe2pricer watch      # price items as you Ctrl+C them in game (default)
-    poe2pricer listed     # EXPERIMENTAL: price every item you have listed on the trade site
+    poe2pricer watch      # price items as you Ctrl+C them in game, and watch your listed
+                          # dump tab if account_name is set (default)
+    poe2pricer listed     # only watch the listed dump tab
     poe2pricer price FILE # price item texts saved in a file (separate items with a blank line + ====)
     poe2pricer diagnose   # check connectivity, league name and rate limits
 """
@@ -11,7 +12,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import queue
 import sys
 import threading
 import webbrowser
@@ -20,121 +20,111 @@ from pathlib import Path
 from .config import Config, load_config
 from .item import Item, parse_clipboard
 from .paths import app_dir, is_frozen, read_resource
-from .pricing import Pricer, PriceResult
-from .store import Entry, Store
+from .pricing import Pricer, robust_ratio
+from .sources.listed import ListedPoller
+from .store import Store
 from .tradeapi import TradeAPI, TradeAPIError, user_agent
+from .worker import Worker, console_line
 
 log = logging.getLogger("poe2pricer")
 
-VERDICT_COLOR = {"SELL": "\033[92m", "MAYBE": "\033[93m", "CHECK": "\033[91m", "VENDOR": "\033[90m"}
-RESET = "\033[0m"
+class App:
+    """Everything the long-running modes share."""
+
+    def __init__(self, cfg: Config, quiet: bool = False):
+        self.cfg = cfg
+        self.api = TradeAPI(cfg)
+        self.pricer = Pricer(self.api, cfg)
+        self.store = Store(Path(cfg.cache_dir) / "items.json")
+        self.worker = Worker(self.pricer, self.store, quiet=quiet)
+        self.poller: ListedPoller | None = None
+
+    def start_poller(self) -> bool:
+        if not self.cfg.account_name or self.cfg.listed_poll_minutes <= 0:
+            return False
+        self.poller = ListedPoller(self.api, self.cfg, self.store, self.worker)
+        self.poller.start()
+        tabs = ", ".join(self.cfg.listed_stash_names) or "all tabs"
+        print(f"Watching listings of {self.cfg.account_name} ({tabs}) every {self.cfg.listed_poll_minutes} min.")
+        return True
+
+    def status(self) -> dict:
+        return {
+            "league": self.cfg.league,
+            "queued": self.worker.pending,
+            "rate_limit": self.api.limiter.status,
+            "budget": self.api.limiter.budget_text("search"),
+            "divine_ex": self.store.divine_ex,
+            "chaos_ex": self.pricer.cached_rate("chaos"),
+            "poller": self.poller.status if self.poller else "",
+            "polling": bool(self.poller),
+            "sell_threshold_ex": self.cfg.sell_threshold_ex,
+        }
+
+    def recheck(self, entry_id: int | None) -> None:
+        for eid in ([entry_id] if entry_id is not None else self.store.all_ids()):
+            self.worker.requeue(eid)
+
+    def poll_now(self) -> None:
+        if self.poller:
+            self.poller.poll_now()
+
+    def start_ui(self, open_browser: bool) -> None:
+        from .web import serve_in_background
+        serve_in_background(self.cfg.web_host, self.cfg.web_port, self)
+        url = f"http://{self.cfg.web_host}:{self.cfg.web_port}/"
+        print(f"Results page: {url}")
+        if open_browser:
+            webbrowser.open(url)
 
 
-def console_line(item: Item, r: PriceResult) -> str:
-    value = f"{r.value_ex:8.1f} ex" if r.value_ex is not None else "       – ex"
-    color = VERDICT_COLOR.get(r.verdict, "")
-    extra = f" [{r.confidence}, {r.listings} listings]" if r.status == "ok" else (f" ({r.notes[0]})" if r.notes else "")
-    return f"{color}{r.verdict:6}{RESET} {value}  {item.display_name}{extra}"
-
-
-class Worker:
-    """Prices queued items one at a time (the trade site's rate limits make parallelism pointless)."""
-
-    def __init__(self, pricer: Pricer, store: Store, quiet: bool = False):
-        self.pricer, self.store, self.quiet = pricer, store, quiet
-        self.q: queue.Queue[Entry] = queue.Queue()
-        self.thread = threading.Thread(target=self._run, daemon=True, name="pricer")
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def submit(self, item: Item) -> None:
-        entry = self.store.add(item)
-        if entry is None:
-            log.info("already have %s - skipped", item.display_name)
-            return
-        if not self.quiet:
-            print(f"  queued  {item.display_name}")
-        self.q.put(entry)
-
-    def _run(self) -> None:
-        if self.store.divine_ex is None:
-            self.store.divine_ex = self.pricer.divine_rate()
-            if self.store.divine_ex:
-                print(f"1 divine ≈ {self.store.divine_ex:.1f} exalted")
-        while True:
-            entry = self.q.get()
-            self.store.set_state(entry.id, "pricing")
-            try:
-                result = self.pricer.price(entry.item)
-            except Exception as exc:  # keep the worker alive whatever happens
-                log.exception("unexpected error pricing %s", entry.item.display_name)
-                result = PriceResult(status="error", verdict="CHECK", notes=[f"internal error: {exc}"])
-            self.store.set_state(entry.id, "done", result)
-            print(console_line(entry.item, result))
-            self.q.task_done()
-
-
-def build(cfg: Config) -> tuple[TradeAPI, Pricer, Store]:
-    api = TradeAPI(cfg)
-    return api, Pricer(api, cfg), Store()
-
-
-def status_fn(cfg: Config, api: TradeAPI, store: Store, worker: Worker):
-    def status() -> dict:
-        return {"league": cfg.league, "queued": worker.q.unfinished_tasks,
-                "rate_limit": api.limiter.status, "divine_ex": store.divine_ex}
-    return status
-
-
-def start_ui(cfg: Config, api: TradeAPI, store: Store, worker: Worker, open_browser: bool) -> None:
-    from .web import serve_in_background
-    serve_in_background(cfg.web_host, cfg.web_port, store, status_fn(cfg, api, store, worker))
-    url = f"http://{cfg.web_host}:{cfg.web_port}/"
-    print(f"Results page: {url}")
-    if open_browser:
-        webbrowser.open(url)
+def wait_forever() -> None:
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
 
 
 def cmd_watch(cfg: Config, args) -> int:
     from .sources.clipboard import watch_clipboard
-    api, pricer, store = build(cfg)
-    worker = Worker(pricer, store)
-    worker.start()
-    start_ui(cfg, api, store, worker, not args.no_browser)
+    app = App(cfg)
+    app.worker.start()
+    app.start_ui(not args.no_browser)
+    polling = app.start_poller()
+    if not polling and not cfg.account_name:
+        print("Tip: set account_name in config.toml to also watch a listed dump tab automatically.")
     print(f"League: {cfg.league}. Hover items in game and press Ctrl+C. Ctrl+C here to quit.")
     stop = threading.Event()
 
     def on_text(text: str) -> None:
         item = parse_clipboard(text)
         if item:
-            worker.submit(item)
+            app.worker.submit(item)
 
     try:
         watch_clipboard(on_text, stop)
     except KeyboardInterrupt:
         stop.set()
+    except RuntimeError as exc:  # no clipboard access on this system
+        print(f"clipboard watching unavailable: {exc}")
+        if not polling:
+            return 1
+        wait_forever()
     return 0
 
 
 def cmd_listed(cfg: Config, args) -> int:
-    from .sources.listed import fetch_listed_items
-    api, pricer, store = build(cfg)
-    worker = Worker(pricer, store, quiet=True)
-    worker.start()
-    start_ui(cfg, api, store, worker, not args.no_browser)
-    try:
-        items = fetch_listed_items(api, cfg)
-    except (TradeAPIError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    if not cfg.account_name:
+        print("error: set account_name in config.toml (e.g. \"Exile#1234\") first", file=sys.stderr)
         return 1
-    for item in items:
-        worker.submit(item)
-    print(f"Pricing {len(items)} items. Leave this running; Ctrl+C to quit.")
-    try:
-        threading.Event().wait()
-    except KeyboardInterrupt:
-        pass
+    if cfg.listed_poll_minutes <= 0:
+        cfg.listed_poll_minutes = 10
+    app = App(cfg, quiet=True)
+    app.worker.start()
+    app.start_ui(not args.no_browser)
+    app.start_poller()
+    print("Leave this running; Ctrl+C to quit.")
+    wait_forever()
     return 0
 
 
@@ -151,7 +141,7 @@ def split_items(text: str) -> list[str]:
 
 
 def cmd_price(cfg: Config, args) -> int:
-    api, pricer, store = build(cfg)
+    pricer = Pricer(TradeAPI(cfg), cfg)
     texts = split_items(Path(args.file).read_text(encoding="utf-8"))
     items = [i for i in (parse_clipboard(t) for t in texts) if i]
     if not items:
@@ -181,16 +171,33 @@ def cmd_diagnose(cfg: Config, args) -> int:
         pricer = Pricer(api, cfg)
         print(f"Stat catalogue: {len(pricer.stats)} stats; exchange catalogue: {len(pricer.static)} entries; "
               f"{len(pricer.bases)} base types")
-        res_p = pricer.stats.find_pseudo("total elemental resistance")
-        life_p = pricer.stats.find_pseudo("total maximum life")
-        print(f"Pseudo stats: resistance={res_p.id if res_p else 'NOT FOUND'}, life={life_p.id if life_p else 'NOT FOUND'}")
-        rate = pricer.divine_rate()
-        print(f"1 divine ≈ {rate:.1f} exalted" if rate else "!! could not price divine orbs on the exchange")
+        res_p = pricer.stats.total_resistance_pseudo()
+        life_p = pricer.stats.total_life_pseudo()
+        print(f"Pseudo stats: resistance={res_p.id if res_p else 'NOT FOUND'} ({res_p.text if res_p else ''}), "
+              f"life={life_p.id if life_p else 'NOT FOUND'}")
+        ratios, _ = pricer.exchange_ratios("divine")
+        if ratios:
+            print(f"Divine offers (exalted per divine, cheapest first): "
+                  f"{', '.join(f'{r:g}' for r in ratios[:12])}")
+            print(f"  -> using 1 divine ≈ {robust_ratio(ratios):.1f} exalted")
+        else:
+            print("!! no divine offers on the exchange")
         q = {"query": {"status": {"option": cfg.listing_status}, "type": "Sapphire Ring",
+                       "stats": [{"type": "and", "filters": []}],
                        "filters": {"type_filters": {"filters": {"rarity": {"option": "rare"}}}}},
              "sort": {"price": "asc"}}
         data = api.search(q)
         print(f"Test search (rare Sapphire Rings, status={cfg.listing_status}): {data.get('total', 0)} results")
+        if cfg.account_name:
+            from .sources.listed import account_query
+            data = api.search(account_query(cfg.account_name))
+            ids = data.get("result") or []
+            tabs: dict[str, int] = {}
+            for r in api.fetch(ids[:10], data.get("id", "")):
+                tab = ((r.get("listing") or {}).get("stash") or {}).get("name") or "?"
+                tabs[tab] = tabs.get(tab, 0) + 1
+            print(f"Your listings ({cfg.account_name}): {data.get('total', 0)} items; "
+                  f"tabs seen in the first {min(10, len(ids))}: {tabs or 'none'}")
     except TradeAPIError as exc:
         print(f"!! {exc}")
         if exc.body:

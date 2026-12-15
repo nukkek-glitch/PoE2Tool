@@ -14,6 +14,8 @@ STATS = {"result": [
         {"id": "pseudo.pseudo_total_elemental_resistance", "text": "+#% total Elemental Resistance", "type": "pseudo"},
         {"id": "pseudo.pseudo_total_life", "text": "+# total maximum Life", "type": "pseudo"},
         {"id": "pseudo.pseudo_total_fire_resistance", "text": "+#% total to Fire Resistance", "type": "pseudo"},
+        # The decoy that the first version wrongly picked (it counts resistance mods):
+        {"id": "pseudo.pseudo_count_elemental_resistances", "text": "# total Elemental Resistances", "type": "pseudo"},
     ]},
     {"id": "explicit", "label": "Explicit", "entries": [
         {"id": "explicit.life", "text": "+# to maximum Life", "type": "explicit"},
@@ -28,6 +30,9 @@ STATS = {"result": [
         {"id": "explicit.phys_global", "text": "Adds # to # Physical Damage to Attacks", "type": "explicit"},
         {"id": "explicit.mana_cost", "text": "#% increased Mana Cost of Skills", "type": "explicit"},
         {"id": "explicit.light_radius", "text": "#% increased Light Radius", "type": "explicit"},
+        {"id": "explicit.mana_regen", "text": "#% increased Mana Regeneration Rate", "type": "explicit"},
+        {"id": "explicit.ally_phys", "text": "Allies in your Presence deal # to # added Attack Physical Damage", "type": "explicit"},
+        {"id": "explicit.spirit_local", "text": "#% increased Spirit (Local)", "type": "explicit"},
         {"id": "explicit.allocates", "text": "Allocates #", "type": "explicit", "option": {"options": []}},
     ]},
     {"id": "implicit", "label": "Implicit", "entries": [

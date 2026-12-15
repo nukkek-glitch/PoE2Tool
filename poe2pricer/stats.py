@@ -69,10 +69,26 @@ class StatCatalog:
     def get(self, stat_id: str) -> StatEntry | None:
         return self._by_id.get(stat_id)
 
-    def find_pseudo(self, phrase: str) -> StatEntry | None:
-        """Find a pseudo stat whose text contains the phrase (e.g. 'total elemental resistance')."""
-        hits = [e for e in self._by_id.values() if e.group == "pseudo" and phrase in normalize(e.text)]
-        return min(hits, key=lambda e: len(e.text)) if hits else None
+    def find_pseudo(self, *texts: str, known_id: str = "") -> StatEntry | None:
+        """Find a pseudo stat by its exact (normalised) text, or by a known id.
+
+        Exact matching matters: "+#% total Elemental Resistance" (the sum) and
+        "# total Elemental Resistances" (how many resistance mods) differ by one letter.
+        """
+        if known_id and known_id in self._by_id:
+            return self._by_id[known_id]
+        wanted = {normalize(t) for t in texts}
+        for e in self._by_id.values():
+            if e.group == "pseudo" and normalize(e.text) in wanted:
+                return e
+        return None
+
+    def total_resistance_pseudo(self) -> StatEntry | None:
+        return self.find_pseudo("+#% total Elemental Resistance", "+#% total to Elemental Resistances",
+                                known_id="pseudo.pseudo_total_elemental_resistance")
+
+    def total_life_pseudo(self) -> StatEntry | None:
+        return self.find_pseudo("+# total maximum Life", known_id="pseudo.pseudo_total_life")
 
     def match(self, mod: Mod, prefer_local: bool) -> StatMatch | None:
         vals = numbers(mod.text)
