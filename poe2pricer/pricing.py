@@ -3,7 +3,8 @@
 Strategy per item type (cheapest first, because search requests are the bottleneck):
 
 * stackables / currency / waystones etc. that appear in the exchange catalogue
-  -> bulk exchange endpoint, priced per unit and multiplied by stack size
+  -> poe.ninja (in-game Currency Exchange data) if it has them, else the trade
+  site's bulk exchange offers; priced per unit and multiplied by stack size
 * uniques -> search by name + base
 * rares / magic -> search by base type + the item's stat rolls (min = roll * stat_min_ratio),
   folding resistances and life into pseudo totals and leaving out filler stats
@@ -11,7 +12,8 @@ Strategy per item type (cheapest first, because search requests are the bottlene
   If nothing at all matches, drop the weakest affix and search again.
 * normal items -> base type + item level, only above price_normal_bases_min_ilvl
 
-All prices are normalised to exalted orbs.
+All prices are normalised to exalted orbs. Currency rates come from poe.ninja,
+falling back to trade-site bulk offers (config `rate_source`).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from typing import Any
 
 from .config import Config
 from .item import Item, strip_markup
+from .ninja import Ninja
 from .stats import StatCatalog, normalize, pseudo_totals
 from .tradeapi import TradeAPI, TradeAPIError
 
@@ -96,9 +99,13 @@ def robust_ratio(ratios: list[float]) -> float:
 
 
 class Pricer:
-    def __init__(self, api: TradeAPI, cfg: Config):
+    def __init__(self, api: TradeAPI, cfg: Config, ninja: Ninja | None = None):
         self.api = api
         self.cfg = cfg
+        if ninja is None and cfg.rate_source == "poe.ninja":
+            ninja = Ninja(lambda: cfg.league, cfg.cache_dir)
+        self.ninja = ninja
+        self.rate_sources: dict[str, str] = {}  # currency -> where its rate came from
         self._stats: StatCatalog | None = None
         self._static: dict[str, str] | None = None     # normalized name -> exchange id
         self._bases: list[str] | None = None
@@ -148,12 +155,20 @@ class Pricer:
     @property
     def static(self) -> dict[str, str]:
         if self._static is None:
-            self._static = {}
+            self._static, self._static_names = {}, {}
             for group in self.api.static().get("result", []):
                 for e in group.get("entries", []):
                     if e.get("id") and e.get("text"):
                         self._static.setdefault(normalize(e["text"]), e["id"])
+                        self._static_names.setdefault(e["id"], e["text"])
         return self._static
+
+    def currency_name(self, currency_id: str) -> str:
+        try:
+            self.static
+        except TradeAPIError:
+            return currency_id
+        return self._static_names.get(currency_id, currency_id)
 
     @property
     def bases(self) -> list[str]:
@@ -198,15 +213,29 @@ class Pricer:
         cached = self._rates.get(currency)
         if cached and time.time() - cached[1] < RATE_TTL:
             return cached[0]
-        try:
-            ratios, _ = self.exchange_ratios(currency)
-            value = robust_ratio(ratios) if ratios else None
-        except TradeAPIError as exc:
-            log.warning("could not get exchange rate for %s: %s", currency, exc)
-            value = None
+        value = None
+        if self.ninja:
+            hit = self.ninja.currency(currency, self.currency_name(currency))
+            if hit:
+                value, self.rate_sources[currency] = hit.ex, "poe.ninja"
+        if value is None:
+            try:
+                ratios, _ = self.exchange_ratios(currency)
+                value = robust_ratio(ratios) if ratios else None
+                self.rate_sources[currency] = "trade bulk offers"
+            except TradeAPIError as exc:
+                log.warning("could not get exchange rate for %s: %s", currency, exc)
         # Cache failures too, so one odd currency doesn't cost a request per listing.
         self._rates[currency] = (value, time.time())
         return value
+
+    def reset_rates(self) -> None:
+        """Forget rates and cached searches (after a league switch)."""
+        self._rates.clear()
+        self._cache.clear()
+        self.rate_sources.clear()
+        if self.ninja:
+            self.ninja.clear()
 
     def cached_rate(self, currency: str) -> float | None:
         """Rate if already known; never makes a request."""
@@ -254,6 +283,18 @@ class Pricer:
 
     # ------------------------------------------------------------ strategies
     def _price_exchange(self, item: Item, static_id: str) -> PriceResult:
+        if self.ninja:
+            hit = self.ninja.find(item.type_line) or self.ninja.find(item.base_type)
+            if hit:
+                change = f", {hit.change_7d:+.0f}% in 7 days" if hit.change_7d is not None else ""
+                return PriceResult(status="ok", method="poe.ninja", unit_ex=hit.ex,
+                                   value_ex=hit.ex * item.stack_size, low_ex=None,
+                                   confidence=hit.confidence, searches_used=0,
+                                   notes=[f"poe.ninja (in-game Currency Exchange trades): "
+                                          f"{hit.ex:.3g} ex each, traded volume {hit.volume_div:.3g}{change}"])
+        return self._price_trade_exchange(item, static_id)
+
+    def _price_trade_exchange(self, item: Item, static_id: str) -> PriceResult:
         ratios, sid = self.exchange_ratios(static_id)
         if not ratios:
             return PriceResult(status="no_data", method="exchange",

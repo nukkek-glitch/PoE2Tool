@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -15,6 +17,9 @@ DEFAULT_IGNORED_STATS = (
     "mana regeneration rate",
     "per enemy killed",
 )
+
+
+RATE_SOURCES = ("poe.ninja", "trade")
 
 
 @dataclass
@@ -35,6 +40,11 @@ class Config:
     # (Merchant tab) listings, which are the most honest prices.
     # Alternatives: "available", "online", "any".
     listing_status: str = "securable"
+
+    # Where currency exchange rates come from: "poe.ninja" (in-game Currency
+    # Exchange trades; falls back to the trade site if unavailable) or "trade"
+    # (asking prices of trade-site bulk offers only).
+    rate_source: str = "poe.ninja"
 
     # Verdict thresholds, in exalted orbs.
     sell_threshold_ex: float = 10.0
@@ -97,4 +107,63 @@ def load_config(path: str | Path | None) -> Config:
         elif type(value) is not type(current):
             raise ValueError(f"Config key {key!r} should be {type(current).__name__}, got {type(value).__name__}")
         setattr(cfg, key, value)
+    if cfg.rate_source not in RATE_SOURCES:
+        raise ValueError(f"Config key 'rate_source' should be one of {', '.join(RATE_SOURCES)}")
     return cfg
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        # JSON string escapes are valid TOML basic-string escapes.
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    raise TypeError(f"cannot write {type(value).__name__} to config")
+
+
+def update_config_file(path: str | Path, updates: dict) -> None:
+    """Change some top-level keys of config.toml in place, keeping comments and layout.
+
+    The result is parsed again before it is written; if it doesn't hold exactly
+    the intended values, the file is left untouched and ValueError is raised.
+    """
+    p = Path(path)
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
+    lines = text.splitlines()
+    for key, value in updates.items():
+        new_line = f"{key} = {_toml_value(value)}"
+        pat = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        idx = next((i for i, line in enumerate(lines) if pat.match(line)), None)
+        if idx is None:
+            # Top-level keys must come before the first [table] header.
+            table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+            lines.insert(table, new_line)
+            continue
+        end = idx
+        rest = lines[idx].split("=", 1)[1].strip()
+        if rest.startswith("[") and not _closes(rest):
+            # A multi-line array: replace through its closing bracket.
+            end = next((j for j in range(idx + 1, len(lines)) if _closes(lines[j])), idx)
+        lines[idx:end + 1] = [new_line]
+    new_text = "\n".join(lines) + "\n"
+    parsed = tomllib.loads(new_text)
+    before = tomllib.loads(text) if text else {}
+    for key, value in updates.items():
+        if parsed.get(key) != value:
+            raise ValueError(f"could not update {key!r} in {p}; edit it by hand")
+    for key in before:
+        if key not in updates and before[key] != parsed.get(key):
+            raise ValueError(f"updating {p} would change {key!r}; edit it by hand")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(new_text, encoding="utf-8")
+    tmp.replace(p)
+
+
+def _closes(line: str) -> bool:
+    """Does this line end a TOML array (outside strings and comments)?"""
+    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line).split("#", 1)[0]
+    return code.count("]") > code.count("[") or (code.strip().startswith("[") and code.strip().endswith("]"))

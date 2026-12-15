@@ -22,6 +22,12 @@ poesessid = ""
 #   "available" / "online" / "any" = progressively looser
 listing_status = "securable"
 
+# Where currency exchange rates come from:
+#   "poe.ninja" = real trades on the in-game Currency Exchange, via poe.ninja
+#                 (falls back to the trade site if poe.ninja is unavailable)
+#   "trade"     = asking prices of bulk offers on the trade site only
+rate_source = "poe.ninja"
+
 # Verdicts (prices in exalted orbs):
 #   value >= sell_threshold_ex   -> SELL (or CHECK if based on very few listings)
 #   value >= vendor_threshold_ex -> MAYBE

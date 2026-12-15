@@ -12,7 +12,8 @@
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
-  header { display:flex; gap:14px; align-items:center; padding:10px 18px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header { padding:8px 18px; border-bottom:1px solid var(--line); }
+  header .row { display:flex; gap:14px; align-items:center; flex-wrap:wrap; padding:3px 0; }
   h1 { font-size:16px; margin:0; letter-spacing:.04em; }
   .stat { color:var(--dim); font-size:13px; } .stat b { color:var(--text); font-weight:600; }
   #limit { color:var(--maybe); font-size:13px; } #poller { color:var(--dim); font-size:13px; }
@@ -79,29 +80,53 @@
   #detail .tt { width:100%; }
   #detail .actions { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
   a { color:#9fc3ff; }
+
+  /* rates */
+  .rates-bar { display:flex; gap:10px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
+  input[type=text], input[type=search], select { background:var(--panel); color:var(--text); border:1px solid var(--line);
+    border-radius:4px; padding:5px 8px; font:inherit; font-size:13px; }
+  .rates td.icon img { width:28px; height:28px; }
+  .rates h3 { margin:16px 0 4px; font-size:14px; color:var(--maybe); font-weight:600; }
+  .up { color:var(--sell); } .down { color:var(--check); } .low-vol { opacity:.55; }
+
+  /* settings */
+  #settings { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:flex-start; justify-content:center; z-index:60; padding-top:60px; }
+  #settings .box { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:16px 20px; width:520px; max-height:80vh; overflow:auto; }
+  #settings h2 { margin:0 0 12px; font-size:16px; }
+  #settings label.f { display:block; margin:12px 0 4px; color:var(--dim); font-size:13px; }
+  #settings .tablist label { display:block; padding:2px 0; }
+  #settings .help { color:var(--dim); font-size:12px; margin:4px 0; }
+  #settings .actions { display:flex; gap:8px; margin-top:16px; align-items:center; }
+  #settingsMsg { color:var(--maybe); font-size:13px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>poe2pricer</h1>
-  <span class="stat">league <b id="league">–</b></span>
-  <span class="stat" id="rates"></span>
-  <span class="stat">queued <b id="queued">0</b></span>
-  <span class="stat" id="budget"></span>
-  <span id="limit"></span>
-  <span class="spacer"></span>
-  <span id="poller"></span>
-  <button id="pollBtn" style="display:none" title="costs one trade search; at most once a minute">Check dump tab now</button>
-  <button id="viewGrid">Stash</button><button id="viewList">List</button>
-  <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
-  <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
-  <button id="clear">Clear</button>
+  <div class="row">
+    <h1>poe2pricer</h1>
+    <span class="stat">league <b id="league">–</b></span>
+    <span class="stat" id="rates"></span>
+    <span class="stat">queued <b id="queued">0</b></span>
+    <span class="stat" id="budget"></span>
+    <span id="limit"></span>
+  </div>
+  <div class="row">
+    <button id="viewGrid">Stash</button><button id="viewList">List</button><button id="viewRates">Rates</button>
+    <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
+    <span class="spacer"></span>
+    <span id="poller"></span>
+    <button id="pollBtn" style="display:none" title="costs one trade search; at most once a minute">Check dump tab now</button>
+    <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
+    <button id="clear">Clear</button>
+    <button id="settingsBtn">Settings</button>
+  </div>
 </header>
 <main>
   <div id="content"></div>
   <div id="detail"></div>
 </main>
 <div id="tip"></div>
+<div id="settings"><div class="box" id="settingsBox"></div></div>
 <script>
 const $ = id => document.getElementById(id);
 const ORDER = { SELL:0, CHECK:1, MAYBE:2, VENDOR:3 };
@@ -112,6 +137,7 @@ const CLIP = "__copied_items__";
 
 let data = { items: [], status: {} }, lastJson = "", byId = new Map();
 let view = localStorage.getItem("view") || "grid";
+let ratesData = null, ratesFilter = "";
 let tab = localStorage.getItem("tab");
 let selected = null, hovered = null;
 
@@ -130,6 +156,15 @@ function money(ex) {
   const d = data.status.divine_ex;
   return d && ex >= d ? `${fmt(ex)} ex <span class="sub">(${(ex / d).toFixed(2)} div)</span>` : `${fmt(ex)} ex`;
 }
+function equiv(ex) {
+  // Same idea as the overlay's "1.32 ex = 0.19 chaos = 0.01 div" line.
+  const s = data.status, parts = [];
+  if (ex == null) return "";
+  if (s.chaos_ex) parts.push(`${sig(ex / s.chaos_ex)} chaos`);
+  if (s.divine_ex) parts.push(`${sig(ex / s.divine_ex)} div`);
+  return parts.length ? `<div class="sub">= ${parts.join(" = ")}</div>` : "";
+}
+const sig = v => v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toPrecision(2);
 function badge(ex) {
   if (ex == null) return "";
   const d = data.status.divine_ex;
@@ -177,7 +212,7 @@ function priceHTML(e) {
   if (!r) return `<span class="verdict v-pending">${e.state === "pricing" ? "pricing…" : "queued"}</span>`;
   const stale = isPending(e) ? ` <span class="verdict v-pending">${e.state === "pricing" ? "re-pricing…" : "re-queued"}</span>` : "";
   let h = `<span class="verdict v-${r.verdict}">${r.verdict}</span>${stale}
-    <span class="big" style="margin-left:6px">${money(r.value_ex)}</span>
+    <span class="big" style="margin-left:6px">${money(r.value_ex)}</span>${equiv(r.value_ex)}
     <div class="sub">${esc(r.method)}${r.confidence ? ` · ${esc(r.confidence)} confidence` : ""} · ${r.listings} listing${r.listings === 1 ? "" : "s"}${r.total_matches > r.listings ? ` of ${r.total_matches} matches` : ""} · priced ${ago(new Date(r.priced_at * 1000).toISOString())}</div>`;
   if (r.comparables && r.comparables.length) {
     h += `<table class="comps">${r.comparables.slice(0, 8).map(c =>
@@ -267,6 +302,84 @@ function renderList(items) {
         <td>${r ? r.listings : ""}</td><td class="stat">${e.source === "listed" ? esc(e.stash) : "copied"}</td></tr>`;
     }).join("")}</tbody></table>`;
 }
+function renderRates() {
+  if (!ratesData) { loadRates(); return `<div class="empty">Loading exchange rates from poe.ninja… (first load takes a few seconds)</div>`; }
+  return `<div class="rates"><div class="rates-bar">
+      <input type="search" id="ratesFilter" placeholder="filter, e.g. annul, omen, rune" value="${esc(ratesFilter)}" style="width:280px">
+      <span class="stat">${esc(ratesData.message || `source: ${ratesData.source} (in-game Currency Exchange trades, ~hourly). Faded = little traded volume.`)}</span>
+      <button id="ratesReload">Reload</button></div>
+    <div id="ratesBody">${ratesBody()}</div></div>`;
+}
+function ratesBody() {
+  const q = ratesFilter.trim().toLowerCase();
+  const d = ratesData.divine_ex, c = ratesData.chaos_ex;
+  const groups = new Map();
+  for (const p of ratesData.items) {
+    if (q && !p.name.toLowerCase().includes(q) && !p.category.toLowerCase().includes(q)) continue;
+    if (!groups.has(p.category)) groups.set(p.category, []);
+    groups.get(p.category).push(p);
+  }
+  if (!groups.size) return `<div class="empty">No matches.</div>`;
+  let h = "";
+  for (const [cat, list] of groups) {
+    list.sort((a, b) => b.ex - a.ex);
+    h += `<h3>${esc(cat)}</h3><table><thead><tr><th></th><th>Item</th><th class="num">exalted</th><th class="num">chaos</th><th class="num">divine</th><th class="num">7 days</th><th class="num" title="poe.ninja trade volume (relative; low = few trades, less reliable)">traded volume</th></tr></thead><tbody>
+      ${list.map(p => `<tr class="${p.volume_div < 1 ? "low-vol" : ""}">
+        <td class="icon">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : ""}</td>
+        <td>${esc(p.name)}</td><td class="num">${sig(p.ex)}</td>
+        <td class="num">${c ? sig(p.ex / c) : "–"}</td><td class="num">${d ? sig(p.ex / d) : "–"}</td>
+        <td class="num ${p.change_7d > 0 ? "up" : p.change_7d < 0 ? "down" : ""}">${p.change_7d == null ? "" : `${p.change_7d > 0 ? "+" : ""}${p.change_7d.toFixed(0)}%`}</td>
+        <td class="num">${sig(p.volume_div)}</td></tr>`).join("")}</tbody></table>`;
+  }
+  return h;
+}
+let ratesLoading = false;
+async function loadRates() {
+  if (ratesLoading) return;
+  ratesLoading = true;
+  try { ratesData = await (await fetch("/api/rates")).json(); }
+  catch (err) { ratesData = { source: "", items: [], message: "could not load rates" }; }
+  ratesLoading = false;
+  if (view === "rates") render();
+}
+
+/* ---------- settings ---------- */
+async function openSettings() {
+  $("settings").style.display = "flex";
+  $("settingsBox").innerHTML = "Loading…";
+  const s = await (await fetch("/api/settings")).json();
+  const watched = new Set(s.listed_stash_names.map(t => t.trim().toLowerCase()));
+  const tabs = Object.entries(s.tabs).sort((a, b) => a[0].localeCompare(b[0]));
+  $("settingsBox").innerHTML = `<h2>Settings</h2>
+    <label class="f">League (trade site)</label>
+    <select id="setLeague">${s.leagues.map(l => `<option ${l === s.league ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+    <label class="f">Account name (with the #number)</label>
+    <input type="text" id="setAccount" value="${esc(s.account_name)}" placeholder="Exile#1234" style="width:240px">
+    <label class="f">Dump tabs to watch</label>
+    <div class="help">Tabs with listings for your account. None ticked = every listed tab is watched.
+      Names must match the tab name exactly (case doesn't matter).</div>
+    <div class="tablist">${tabs.length ? tabs.map(([t, n]) =>
+      `<label><input type="checkbox" value="${esc(t)}" ${watched.has(t.trim().toLowerCase()) ? "checked" : ""}> ${esc(t)} <span class="stat">${n ? `(${n} items)` : ""}</span></label>`).join("")
+      : `<div class="help">No listed tabs seen yet${s.account_name ? "" : " - set your account name first"}.</div>`}</div>
+    <input type="text" id="setNewTab" placeholder="add a tab name" style="width:240px; margin-top:6px">
+    <div class="actions"><button id="setSave"${s.can_save ? "" : " disabled"}>Save</button><button id="setClose">Close</button>
+      <span id="settingsMsg"></span></div>
+    <div class="help">Saved to config.toml and used right away. Other options are in config.toml.</div>`;
+  $("setClose").onclick = closeSettings;
+  $("setSave").onclick = async () => {
+    const tabsOn = [...document.querySelectorAll("#settingsBox .tablist input:checked")].map(i => i.value);
+    const extra = $("setNewTab").value.trim();
+    if (extra) tabsOn.push(extra);
+    const body = { league: $("setLeague").value, account_name: $("setAccount").value, listed_stash_names: tabsOn };
+    const r = await (await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                   body: JSON.stringify(body) })).json();
+    $("settingsMsg").textContent = r.message || "";
+    if (r.ok) { ratesData = null; refresh(true); }
+  };
+}
+function closeSettings() { $("settings").style.display = "none"; }
+$("settings").addEventListener("click", ev => { if (ev.target.id === "settings") closeSettings(); });
+
 function emptyHTML() {
   return `<div class="empty"><p><b>Nothing yet.</b></p>
     <p>Either hover items in game and press <b>Ctrl+C</b>: each copy shows up here and gets priced.</p>
@@ -275,9 +388,17 @@ function emptyHTML() {
 }
 function render() {
   const items = visible(data.items);
-  $("content").innerHTML = view === "grid" ? renderGrid(items) : renderList(items);
+  $("content").innerHTML = view === "grid" ? renderGrid(items) : view === "list" ? renderList(items) : renderRates();
   $("viewGrid").classList.toggle("on", view === "grid"); $("viewList").classList.toggle("on", view === "list");
-  renderDetail();
+  $("viewRates").classList.toggle("on", view === "rates");
+  $("detail").style.display = view === "rates" ? "none" : "";
+  if (view === "rates") wireRates(); else renderDetail();
+}
+function wireRates() {
+  const f = $("ratesFilter");
+  if (f) f.oninput = () => { ratesFilter = f.value; $("ratesBody").innerHTML = ratesBody(); };
+  const b = $("ratesReload");
+  if (b) b.onclick = () => { ratesData = null; render(); };
 }
 
 /* ---------- events ---------- */
@@ -296,6 +417,8 @@ $("content").addEventListener("click", ev => {
 async function post(url) { await fetch(url, { method: "POST" }); refresh(true); }
 $("viewGrid").onclick = () => { view = "grid"; localStorage.setItem("view", view); render(); };
 $("viewList").onclick = () => { view = "list"; localStorage.setItem("view", view); render(); };
+$("viewRates").onclick = () => { view = "rates"; localStorage.setItem("view", view); render(); };
+$("settingsBtn").onclick = openSettings;
 $("hideVendor").onchange = render;
 $("recheckAll").onclick = () => confirm("Price every item again? This uses trade searches (GGG allows ~600 per 6 hours).") && post("/api/recheck");
 $("clear").onclick = () => confirm("Remove all items from the list? (Listed items come back at the next dump tab check.)") && post("/api/clear");
@@ -316,7 +439,7 @@ async function refresh(force) {
     const rates = [];
     if (s.divine_ex) rates.push(`1 div ≈ <b>${fmt(s.divine_ex)}</b> ex`);
     if (s.chaos_ex) rates.push(`1 chaos ≈ <b>${fmt(s.chaos_ex)}</b> ex`);
-    $("rates").innerHTML = rates.join(" · ");
+    $("rates").innerHTML = rates.join(" · ") + (s.rate_source ? ` <span title="where the currency rates come from">(${esc(s.rate_source)})</span>` : "");
     $("queued").textContent = s.queued;
     $("budget").textContent = s.budget || "";
     $("limit").textContent = s.rate_limit || "";
@@ -326,6 +449,7 @@ async function refresh(force) {
     lastJson = text;
     data = parsed;
     byId = new Map(data.items.map(e => [e.id, e]));
+    if (view === "rates" && !force) return;     // don't wipe the filter box while typing
     if (hovered != null) { const e = byId.get(hovered); if (e) $("tip").innerHTML = tooltipHTML(e); else hideTip(); }
     render();
   } catch (err) { $("limit").textContent = "lost connection to poe2pricer"; }

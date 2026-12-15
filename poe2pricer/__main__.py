@@ -17,7 +17,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from .config import Config, load_config
+from .config import Config, load_config, update_config_file
 from .item import Item, from_trade_json, parse_clipboard
 from .paths import app_dir, is_frozen, read_resource
 from .pricing import Pricer, robust_ratio
@@ -31,8 +31,9 @@ log = logging.getLogger("poe2pricer")
 class App:
     """Everything the long-running modes share."""
 
-    def __init__(self, cfg: Config, quiet: bool = False):
+    def __init__(self, cfg: Config, quiet: bool = False, config_path: Path | None = None):
         self.cfg = cfg
+        self.config_path = config_path
         self.api = TradeAPI(cfg)
         self.pricer = Pricer(self.api, cfg)
         self.store = Store(Path(cfg.cache_dir) / "items.json")
@@ -56,6 +57,7 @@ class App:
             "budget": self.api.limiter.budget_text("search"),
             "divine_ex": self.store.divine_ex,
             "chaos_ex": self.pricer.cached_rate("chaos"),
+            "rate_source": self.pricer.rate_sources.get("divine", ""),
             "poller": self.poller.status if self.poller else "",
             "polling": bool(self.poller),
             "sell_threshold_ex": self.cfg.sell_threshold_ex,
@@ -69,6 +71,68 @@ class App:
         if not self.poller:
             return "dump tab watching is off (set account_name in config.toml)"
         return self.poller.poll_now()
+
+    # ------------------------------------------------------------ settings
+    def settings(self) -> dict:
+        try:
+            leagues = [l.get("id") for l in self.api.leagues().get("result", [])
+                       if l.get("id") and l.get("realm", "poe2") == "poe2"]
+        except TradeAPIError as exc:
+            log.warning("could not load the league list: %s", exc)
+            leagues = []
+        if self.cfg.league not in leagues:
+            leagues.insert(0, self.cfg.league)
+        watched, other = self.poller.tab_counts() if self.poller else ({}, {})
+        tabs = {**other, **watched}
+        for name in self.cfg.listed_stash_names:
+            tabs.setdefault(name, 0)
+        return {"league": self.cfg.league, "leagues": leagues, "account_name": self.cfg.account_name,
+                "listed_stash_names": self.cfg.listed_stash_names, "tabs": tabs,
+                "can_save": self.config_path is not None}
+
+    def apply_settings(self, new: dict) -> str:
+        """Change league / account / watched tabs: saved to config.toml and applied at once."""
+        updates: dict = {}
+        league = new.get("league")
+        if isinstance(league, str) and league.strip() and league.strip() != self.cfg.league:
+            updates["league"] = league.strip()
+        account = new.get("account_name")
+        if isinstance(account, str) and account.strip() != self.cfg.account_name:
+            updates["account_name"] = account.strip()
+        tabs = new.get("listed_stash_names")
+        if isinstance(tabs, list):
+            tabs = [t.strip() for t in tabs if isinstance(t, str) and t.strip()]
+            if tabs != self.cfg.listed_stash_names:
+                updates["listed_stash_names"] = tabs
+        if not updates:
+            return "nothing changed"
+        if self.config_path is None:
+            return "settings can't be saved in this mode"
+        update_config_file(self.config_path, updates)
+        for key, value in updates.items():
+            setattr(self.cfg, key, value)
+        msgs = ["saved to config.toml"]
+        if "league" in updates:
+            self.pricer.reset_rates()
+            self.store.divine_ex = None
+            threading.Thread(target=self._refresh_divine, daemon=True).start()
+            msgs.append("league changed - use Recheck all to re-price items from the old league")
+        if self.poller:
+            self.poller.trigger.set()  # look at the listings again with the new settings
+        elif self.cfg.account_name and self.start_poller():
+            msgs.append("dump tab watching started")
+        return "; ".join(msgs)
+
+    def _refresh_divine(self) -> None:
+        self.store.divine_ex = self.pricer.divine_rate()
+
+    def rates(self) -> dict:
+        if not self.pricer.ninja:
+            return {"source": "trade", "items": [], "message": "rate_source is \"trade\": no rate table"}
+        items = [p.to_dict() for p in self.pricer.ninja.all()]
+        msg = "" if items else "poe.ninja has no data for this league (or is unreachable)"
+        return {"source": "poe.ninja", "items": items, "message": msg,
+                "divine_ex": self.store.divine_ex, "chaos_ex": self.pricer.cached_rate("chaos")}
 
     def start_ui(self, open_browser: bool) -> None:
         from .web import serve_in_background
@@ -88,7 +152,7 @@ def wait_forever() -> None:
 
 def cmd_watch(cfg: Config, args) -> int:
     from .sources.clipboard import watch_clipboard
-    app = App(cfg)
+    app = App(cfg, config_path=getattr(args, "config_path", None))
     app.worker.start()
     app.start_ui(not args.no_browser)
     polling = app.start_poller()
@@ -120,7 +184,7 @@ def cmd_listed(cfg: Config, args) -> int:
         return 1
     if cfg.listed_poll_minutes <= 0:
         cfg.listed_poll_minutes = 10
-    app = App(cfg, quiet=True)
+    app = App(cfg, quiet=True, config_path=getattr(args, "config_path", None))
     app.worker.start()
     app.start_ui(not args.no_browser)
     app.start_poller()
@@ -176,13 +240,18 @@ def cmd_diagnose(cfg: Config, args) -> int:
         life_p = pricer.stats.total_life_pseudo()
         print(f"Pseudo stats: resistance={res_p.id if res_p else 'NOT FOUND'} ({res_p.text if res_p else ''}), "
               f"life={life_p.id if life_p else 'NOT FOUND'}")
-        ratios, _ = pricer.exchange_ratios("divine")
-        if ratios:
-            print(f"Divine offers (exalted per divine, cheapest first): "
-                  f"{', '.join(f'{r:g}' for r in ratios[:12])}")
-            print(f"  -> using 1 divine ≈ {robust_ratio(ratios):.1f} exalted")
-        else:
-            print("!! no divine offers on the exchange")
+        for cur in ("divine", "chaos"):
+            ratios, _ = pricer.exchange_ratios(cur)
+            if ratios:
+                print(f"Trade bulk offers, exalted per {cur} (cheapest first): "
+                      f"{', '.join(f'{r:g}' for r in ratios[:12])} -> {robust_ratio(ratios):.4g}")
+            else:
+                print(f"!! no {cur} offers on the trade site's bulk exchange")
+            ninja = pricer.ninja.currency(cur) if pricer.ninja else None
+            if ninja:
+                print(f"poe.ninja (Currency Exchange): 1 {cur} ≈ {ninja.ex:.4g} exalted")
+            elif pricer.ninja:
+                print(f"!! poe.ninja has no {cur} rate for league {cfg.league!r}")
         q = {"query": {"status": {"option": cfg.listing_status}, "type": "Sapphire Ring",
                        "stats": [{"type": "and", "filters": []}],
                        "filters": {"type_filters": {"filters": {"rarity": {"option": "rare"}}}}},
@@ -315,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     if not Path(cfg.cache_dir).is_absolute():
         cfg.cache_dir = str(config_path.resolve().parent / cfg.cache_dir)
 
+    args.config_path = config_path
     cmd = args.cmd or "watch"
     if cmd == "watch" and not hasattr(args, "no_browser"):
         args.no_browser = False

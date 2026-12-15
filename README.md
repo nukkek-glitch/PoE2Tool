@@ -90,6 +90,13 @@ A browser tab opens at http://127.0.0.1:8765.
   price is based on**. Click an item to pin it; from there you can open the
   exact trade search, recheck it, or remove it.
 - **List view** shows everything sorted by verdict and value.
+- **Rates view** lists the exchange value of every currency, omen, rune,
+  essence, soul core, fragment etc. that poe.ninja tracks, in exalted, chaos
+  and divine, with the 7-day change. Type in the filter box to narrow it.
+- **Settings** changes the league, your account name and which tabs count as
+  dump tabs (ticked from the tabs your listings are actually in). It saves to
+  `config.toml` and applies immediately. Everything else stays in
+  `config.toml`.
 - **Copied items** holds what came in via Ctrl+C.
 
 Results are saved in `.cache/items.json` next to the exe, so you can close the
@@ -153,14 +160,20 @@ command to see every trade query in the log.
 
 | Item | Method |
 |---|---|
-| Currency, stackables, waystones (anything in the trade site's bulk-exchange list) | Bulk exchange offers per unit, multiplied by stack size |
+| Currency, stackables (anything in the trade site's bulk-exchange list) | poe.ninja's price per unit (real trades on the in-game Currency Exchange), multiplied by stack size. No trade search used. Items poe.ninja doesn't track, e.g. waystones, fall back to trade-site bulk offers |
 | Uniques | Search by name and base. **Rolls are ignored**, so a perfect roll and a bad roll get the same price |
 | Rares, magic items | Search by base type plus the item's modifiers, with minimum = 85 % of your roll. Resistances and life are folded into "total" pseudo stats, so +40 fire / +40 cold matches +40 fire / +40 lightning. **Filler modifiers are left out**: `ignored_stats` in config.toml, e.g. mana regeneration and light radius. Requiring them shrinks the comparables down to a few overpriced items. If nothing matches, it retries with one modifier fewer |
 | White bases | Base type and item level, only for item level ≥ 82 |
 | Unidentified rares | Not priced (CHECK) |
 
-All prices are converted to exalted orbs using live exchange rates. The rate
-ignores clusters of bait offers at the cheap end.
+All prices are converted to exalted orbs. By default the currency rates come
+from **poe.ninja**, which builds them from GGG's Currency Exchange data (what
+people actually traded in game, refreshed about hourly). That's the same kind
+of source price overlays use. If poe.ninja is unreachable or doesn't cover your
+league, the tool falls back to the asking prices of trade-site bulk offers,
+ignoring bait clusters at the cheap end. Set `rate_source = "trade"` to always
+use those. They can be badly off for currencies few people list on the trade
+site: in one case they valued chaos at ~200 ex instead of ~7.
 
 **The estimate itself** depends on `listing_status`:
 

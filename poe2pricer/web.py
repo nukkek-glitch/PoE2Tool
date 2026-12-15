@@ -41,6 +41,10 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
                 self._send(200, page, "text/html; charset=utf-8")
             elif path == "/api/items":
                 self._json({"items": app.store.snapshot(), "status": app.status()})
+            elif path == "/api/settings":
+                self._json(app.settings())
+            elif path == "/api/rates":
+                self._json(app.rates())
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -72,6 +76,20 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
                 app.recheck(entry_id)
             elif action == "poll":
                 self._json({"ok": True, "message": app.poll_now()})
+                return
+            elif action == "settings":
+                # JSON only: a plain cross-site form can't send this content type.
+                if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                    self._send(415, b"json expected", "text/plain")
+                    return
+                try:
+                    length = min(int(self.headers.get("Content-Length") or 0), 64 * 1024)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    message = app.apply_settings(body if isinstance(body, dict) else {})
+                except (ValueError, OSError) as exc:
+                    self._json({"ok": False, "message": str(exc)})
+                    return
+                self._json({"ok": True, "message": message})
                 return
             else:
                 self._send(404, b"not found", "text/plain")
