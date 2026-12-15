@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>poe2pricer</title>
+<style>
+  :root { --bg:#14110f; --panel:#1d1915; --line:#332c24; --text:#e8e0d4; --dim:#9a8f80;
+          --sell:#5fbf6a; --maybe:#d9b44a; --vendor:#6f665b; --check:#d9784a; --unique:#c8813a; --rare:#e6d36a; --magic:#8888ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; letter-spacing:.04em; }
+  .stat { color:var(--dim); }
+  .stat b { color:var(--text); font-weight:600; }
+  #limit { color:var(--maybe); }
+  .spacer { flex:1; }
+  button, select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:5px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--dim); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { padding:7px 12px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { color:var(--dim); font-weight:500; position:sticky; top:0; background:var(--bg); }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .verdict { font-weight:700; font-size:12px; padding:2px 6px; border-radius:3px; }
+  .v-SELL { background:var(--sell); color:#111; } .v-MAYBE { background:var(--maybe); color:#111; }
+  .v-VENDOR { background:var(--vendor); color:#ddd; } .v-CHECK { background:var(--check); color:#111; }
+  .v-pending { color:var(--dim); font-weight:400; }
+  .r-Unique { color:var(--unique); } .r-Rare { color:var(--rare); } .r-Magic { color:var(--magic); }
+  .mods, .notes { color:var(--dim); font-size:12px; margin-top:3px; }
+  .notes li { margin:0; } .notes ul { margin:2px 0 0 16px; padding:0; }
+  a { color:#9fc3ff; }
+  tr.VENDOR td { opacity:.55; }
+  .empty { padding:40px 20px; color:var(--dim); }
+  .x { background:none; border:none; color:var(--dim); padding:0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>poe2pricer</h1>
+  <span class="stat">league <b id="league">–</b></span>
+  <span class="stat">1 divine ≈ <b id="divine">?</b> ex</span>
+  <span class="stat">queued <b id="queued">0</b></span>
+  <span class="stat" id="limit"></span>
+  <span class="spacer"></span>
+  <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
+  <button id="clear">Clear list</button>
+</header>
+<table>
+  <thead><tr><th>Verdict</th><th>Item</th><th class="num">Value (ex)</th><th class="num">Low (ex)</th><th>Confidence</th><th>Listings</th><th></th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div class="empty" id="empty">Nothing yet. In game, hover each item in your dump tab and press <b>Ctrl+C</b>
+(or Ctrl+Alt+C). Items appear here and get priced in the background.</div>
+<script>
+const order = { SELL:0, CHECK:1, MAYBE:2, VENDOR:3 };
+const fmt = v => v == null ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let divine = null;
+
+function row(e) {
+  const r = e.result;
+  const verdict = r ? r.verdict : (e.state === "pricing" ? "pricing…" : "queued");
+  const vclass = r ? `v-${r.verdict}` : "v-pending";
+  const value = r && r.value_ex != null ? fmt(r.value_ex) + (divine && r.value_ex >= divine ? ` <span class="stat">(${(r.value_ex/divine).toFixed(1)} div)</span>` : "") : "–";
+  const notes = r && r.notes.length ? `<div class="notes"><ul>${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
+  const mods = e.mods.length && (e.rarity === "Rare" || e.rarity === "Magic") ? `<div class="mods">${e.mods.map(esc).join(" · ")}</div>` : "";
+  const link = r && r.trade_url ? `<a href="${esc(r.trade_url)}" target="_blank" rel="noopener">trade ↗</a>` : "";
+  const listings = r ? `${r.listings}${r.total_matches > r.listings ? ` <span class="stat">of ${r.total_matches}</span>` : ""}` : "";
+  return `<tr class="${r ? r.verdict : ""}">
+    <td><span class="verdict ${vclass}">${esc(verdict)}</span></td>
+    <td><span class="r-${esc(e.rarity)}">${esc(e.name)}</span>${e.corrupted ? ' <span class="stat">corrupted</span>' : ""}
+        ${e.ilvl ? `<span class="stat">ilvl ${e.ilvl}</span>` : ""} ${r && r.method ? `<span class="stat">· ${esc(r.method)}</span>` : ""}${mods}${notes}</td>
+    <td class="num">${value}</td><td class="num">${r && r.low_ex != null ? fmt(r.low_ex) : "–"}</td>
+    <td>${r ? esc(r.confidence || "–") : ""}</td><td>${listings}</td>
+    <td>${link} <button class="x" title="remove" onclick="removeItem(${e.id})">✕</button></td></tr>`;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/items");
+    const data = await res.json();
+    divine = data.status.divine_ex;
+    document.getElementById("league").textContent = data.status.league;
+    document.getElementById("divine").textContent = divine ? fmt(divine) : "?";
+    document.getElementById("queued").textContent = data.status.queued;
+    document.getElementById("limit").textContent = data.status.rate_limit || "";
+    const hide = document.getElementById("hideVendor").checked;
+    const items = data.items
+      .filter(e => !(hide && e.result && e.result.verdict === "VENDOR"))
+      .sort((a, b) => {
+        const va = a.result ? order[a.result.verdict] : -1, vb = b.result ? order[b.result.verdict] : -1;
+        if (va !== vb) return va - vb;
+        return ((b.result && b.result.value_ex) || 0) - ((a.result && a.result.value_ex) || 0) || b.id - a.id;
+      });
+    document.getElementById("rows").innerHTML = items.map(row).join("");
+    document.getElementById("empty").style.display = data.items.length ? "none" : "block";
+  } catch (err) { document.getElementById("limit").textContent = "lost connection to poe2pricer"; }
+}
+async function removeItem(id) { await fetch(`/api/remove/${id}`, { method: "POST" }); refresh(); }
+document.getElementById("clear").onclick = async () => { await fetch("/api/clear", { method: "POST" }); refresh(); };
+document.getElementById("hideVendor").onchange = refresh;
+refresh(); setInterval(refresh, 1500);
+</script>
+</body>
+</html>

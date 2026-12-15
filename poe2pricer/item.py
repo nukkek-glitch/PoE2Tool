@@ -1,0 +1,215 @@
+"""Item model plus parsers for the two input formats:
+
+* the text PoE2 puts on the clipboard when you hover an item and press Ctrl+C
+  (or Ctrl+Alt+C for the "advanced" version with tiers and roll ranges);
+* the item JSON returned by the trade site's fetch endpoint.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+
+MOD_KINDS = ("implicit", "explicit", "rune", "enchant", "crafted", "fractured", "desecrated")
+
+# Trailing "(implicit)" / "(rune)" ... markers on clipboard mod lines.
+_KIND_SUFFIX = re.compile(r"\s*\((implicit|rune|enchant|crafted|fractured|desecrated)\)\s*$", re.I)
+# Advanced copy: "+29(25-29) to maximum Life" -> "+29 to maximum Life".
+_ROLL_RANGE = re.compile(r"\((?:[+-]?\d+(?:\.\d+)?)-(?:[+-]?\d+(?:\.\d+)?)\)")
+# "Key: value" property lines ("Armour: 120 (augmented)", "Requires: Level 52", ...).
+_PROPERTY = re.compile(r"^[A-Z][A-Za-z' ]{1,40}: ")
+# Trade JSON markup: "[Resistances|Fire Resistance]" -> "Fire Resistance", "[Life]" -> "Life".
+_MARKUP_PIPE = re.compile(r"\[([^\[\]|]+)\|([^\[\]]+)\]")
+_MARKUP_PLAIN = re.compile(r"\[([^\[\]|]+)\]")
+
+FRAME_TYPES = {0: "Normal", 1: "Magic", 2: "Rare", 3: "Unique", 4: "Gem", 5: "Currency",
+               6: "Divination Card", 9: "Relic"}
+
+# Item classes whose armour/weapon mods are "local" (apply to the item itself).
+_LOCAL_CLASS_WORDS = ("sword", "axe", "mace", "bow", "crossbow", "staff", "quarterstaff", "wand",
+                      "sceptre", "spear", "flail", "claw", "dagger", "talisman", "body armour",
+                      "helmet", "gloves", "boots", "shield", "buckler", "focus", "foci")
+
+
+@dataclass
+class Mod:
+    text: str
+    kind: str = "explicit"
+    stat_id: str | None = None  # known exactly when the item came from the trade API
+
+
+@dataclass
+class Item:
+    raw: str = ""
+    source: str = "clipboard"
+    item_class: str = ""
+    rarity: str = ""
+    name: str = ""           # unique/rare name ("" for normal/magic/currency)
+    type_line: str = ""      # what the game shows as the base line (magic items include affix words)
+    base_type: str = ""      # resolved base type; may be filled in later from the items catalog
+    ilvl: int | None = None
+    quality: int | None = None
+    gem_level: int | None = None
+    stack_size: int = 1
+    identified: bool = True
+    corrupted: bool = False
+    mods: list[Mod] = field(default_factory=list)
+    note: str = ""           # "~price 5 exalted" if present
+    stash_name: str = ""     # only for items from the trade API
+
+    @property
+    def key(self) -> str:
+        return hashlib.sha1(self.raw.encode("utf-8")).hexdigest()[:16]
+
+    @property
+    def display_name(self) -> str:
+        base = self.base_type or self.type_line
+        if self.name and self.name != base:
+            label = f"{self.name}, {base}"
+        else:
+            label = self.type_line or base
+        if self.stack_size > 1:
+            label = f"{self.stack_size} x {label}"
+        return label
+
+    @property
+    def has_local_mods(self) -> bool:
+        cls = self.item_class.lower()
+        return any(w in cls for w in _LOCAL_CLASS_WORDS)
+
+    def mods_of(self, *kinds: str) -> list[Mod]:
+        return [m for m in self.mods if m.kind in kinds]
+
+
+def strip_markup(text: str) -> str:
+    text = _MARKUP_PIPE.sub(r"\2", text)
+    return _MARKUP_PLAIN.sub(r"\1", text)
+
+
+def _to_int(text: str) -> int | None:
+    m = re.search(r"-?\d[\d,]*", text)
+    return int(m.group(0).replace(",", "")) if m else None
+
+
+# --------------------------------------------------------------------------- clipboard
+def parse_clipboard(text: str) -> Item | None:
+    """Parse the text PoE2 copies for an item. Returns None for anything else."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text.startswith("Item Class:"):
+        return None
+    sections = [[ln.strip() for ln in sec.split("\n") if ln.strip()]
+                for sec in re.split(r"\n-{4,}\n?", text)]
+    sections = [s for s in sections if s]
+    header = sections[0]
+    item = Item(raw=text, source="clipboard")
+    names: list[str] = []
+    for line in header:
+        if line.startswith("Item Class:"):
+            item.item_class = line.split(":", 1)[1].strip()
+        elif line.startswith("Rarity:"):
+            item.rarity = line.split(":", 1)[1].strip()
+        else:
+            names.append(line)
+    if len(names) >= 2:
+        item.name, item.type_line = names[0], names[1]
+    elif names:
+        item.type_line = names[0]
+    if item.rarity in ("Rare", "Unique"):
+        item.base_type = item.type_line
+
+    for section in sections[1:]:
+        for line in section:
+            _parse_body_line(item, line)
+    return item
+
+
+def _parse_body_line(item: Item, line: str) -> None:
+    if line.startswith("{") and line.endswith("}"):
+        return  # advanced copy affix header: { Prefix Modifier "Hale" (Tier: 7) }
+    if line == "Unidentified":
+        item.identified = False
+        return
+    if line == "Corrupted":
+        item.corrupted = True
+        return
+    if line in ("Mirrored", "Split", "Unmodifiable", "Sanctified"):
+        return
+    if line.startswith("Item Level:"):
+        item.ilvl = _to_int(line.split(":", 1)[1])
+        return
+    if line.startswith("Quality:") or line.startswith("Quality ("):
+        item.quality = _to_int(line.split(":", 1)[1]) if ":" in line else None
+        return
+    if line.startswith("Stack Size:"):
+        value = line.split(":", 1)[1].split("/")[0]
+        item.stack_size = _to_int(value) or 1
+        return
+    if line.startswith("Level:") and item.rarity == "Gem":
+        item.gem_level = _to_int(line.split(":", 1)[1])
+        return
+    if line.startswith("Note:"):
+        item.note = line.split(":", 1)[1].strip()
+        return
+    if line.startswith("Requires") or _PROPERTY.match(line):
+        return
+    if line.endswith(".") or line.startswith('"'):
+        return  # descriptive / flavour text, never a modifier
+    kind = "explicit"
+    m = _KIND_SUFFIX.search(line)
+    if m:
+        kind = m.group(1).lower()
+        line = line[: m.start()]
+    line = _ROLL_RANGE.sub("", line)
+    line = re.sub(r"\s+—\s+Unscalable Value\s*$", "", line).strip()
+    if line:
+        item.mods.append(Mod(text=line, kind=kind))
+
+
+# --------------------------------------------------------------------------- trade JSON
+_JSON_MOD_KEYS = {
+    "implicitMods": "implicit",
+    "explicitMods": "explicit",
+    "runeMods": "rune",
+    "enchantMods": "enchant",
+    "craftedMods": "crafted",
+    "fracturedMods": "fractured",
+    "desecratedMods": "desecrated",
+}
+
+
+def from_trade_json(data: dict, listing: dict | None = None) -> Item:
+    item = Item(source="listed")
+    item.rarity = data.get("rarity") or FRAME_TYPES.get(data.get("frameType", -1), "")
+    item.name = strip_markup(data.get("name") or "")
+    item.type_line = strip_markup(data.get("typeLine") or "")
+    item.base_type = strip_markup(data.get("baseType") or item.type_line)
+    item.ilvl = data.get("ilvl")
+    item.identified = bool(data.get("identified", True))
+    item.corrupted = bool(data.get("corrupted", False))
+    item.stack_size = int(data.get("stackSize") or 1)
+    item.note = data.get("note") or ""
+    for prop in data.get("properties") or []:
+        pname = strip_markup(prop.get("name", ""))
+        values = prop.get("values") or []
+        first = values[0][0] if values and values[0] else ""
+        if pname == "Quality":
+            item.quality = _to_int(first)
+        elif pname == "Level" and item.rarity == "Gem":
+            item.gem_level = _to_int(first)
+    hashes = (data.get("extended") or {}).get("hashes") or {}
+    for key, kind in _JSON_MOD_KEYS.items():
+        texts = data.get(key) or []
+        mods = [Mod(text=strip_markup(t), kind=kind) for t in texts]
+        for entry in hashes.get(kind) or []:
+            if not isinstance(entry, list) or not entry:
+                continue
+            stat_id, idxs = entry[0], (entry[1] if len(entry) > 1 else None)
+            for idx in idxs or []:
+                if isinstance(idx, int) and 0 <= idx < len(mods) and mods[idx].stat_id is None:
+                    mods[idx].stat_id = stat_id
+        item.mods.extend(mods)
+    if listing:
+        item.stash_name = ((listing.get("stash") or {}).get("name")) or ""
+    item.raw = f"{data.get('id', '')}|{item.name}|{item.type_line}|{'|'.join(m.text for m in item.mods)}"
+    return item

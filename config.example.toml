@@ -1,0 +1,43 @@
+# Copy this file to config.toml and edit it. config.toml is git-ignored.
+
+# Trade league id exactly as the trade site spells it.
+# Run `poe2pricer diagnose` to list valid ids.
+league = "Standard"
+
+# Your account name including the #1234 discriminator.
+# Used to ignore your own listings, and by the experimental `listed` command.
+account_name = ""
+
+# Goes into the User-Agent header so GGG can reach whoever runs this tool
+# if it misbehaves. An email address or forum name is fine.
+contact = ""
+
+# Optional. Only fill in if `diagnose` shows the trade site refusing anonymous
+# requests. This is your full website session: anyone who has it is logged in
+# as you. Never share this file.
+poesessid = ""
+
+# Which listings count as the market price:
+#   "securable" = instant buyout (Merchant tab) only - the most honest prices
+#   "available" / "online" / "any" = progressively looser
+listing_status = "securable"
+
+# Verdicts (prices in exalted orbs):
+#   value >= sell_threshold_ex   -> SELL (or CHECK if based on very few listings)
+#   value >= vendor_threshold_ex -> MAYBE
+#   below that / no comparables  -> VENDOR
+sell_threshold_ex = 10.0
+vendor_threshold_ex = 2.0
+min_listings = 3
+
+# Rares: search for items with at least this fraction of each of your rolls.
+stat_min_ratio = 0.85
+# Most trade searches to spend on a single item.
+max_searches_per_item = 3
+# White items below this item level are not priced.
+price_normal_bases_min_ilvl = 82
+
+# `listed` command only: restrict to one stash tab by name ("" = all).
+listed_stash_name = ""
+
+web_port = 8765

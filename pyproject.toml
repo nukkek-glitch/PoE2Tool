@@ -1,0 +1,23 @@
+[project]
+name = "poe2pricer"
+version = "0.1.0"
+description = "Private helper that prices Path of Exile 2 items against the official trade site"
+requires-python = ">=3.11"
+dependencies = ["requests>=2.28"]
+
+[project.optional-dependencies]
+clipboard = ["pyperclip>=1.8"]   # only needed on Linux/macOS; Windows uses ctypes
+dev = ["pytest>=7"]
+
+[project.scripts]
+poe2pricer = "poe2pricer.__main__:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["poe2pricer*"]
+
+[tool.setuptools.package-data]
+poe2pricer = ["static/*.html"]
