@@ -66,6 +66,9 @@
   .tt .m-fractured { color:var(--fractured); } .tt .m-desecrated { color:var(--desecrated); }
   .tt .m-enchant { color:var(--enchant); } .tt .m-rune { color:var(--rune); }
   .tt .corrupt { color:var(--corrupt); }
+  .tt .tier { display:inline-block; min-width:26px; margin-right:6px; padding:0 3px; font-size:10.5px; color:#cfc6b8;
+              border:1px solid #4a4036; border-radius:3px; vertical-align:1px; }
+  .tt .left { opacity:.5; } .tt .why { font-size:11px; color:var(--dim); margin-top:-2px; }
   .tt .price { text-align:left; background:#15110e; }
   .tt .price .big { font-size:18px; font-weight:700; } .tt .price .sub { color:var(--dim); font-size:12px; }
   .tt .comps { width:100%; margin-top:4px; font-size:12px; color:#bbb; border-collapse:collapse; }
@@ -152,7 +155,7 @@ function tooltipHTML(e) {
   if (meta.length) secs.push(meta.join(""));
   for (const kinds of [["enchant"], ["rune"], ["implicit"], ["fractured", "explicit", "desecrated", "crafted"]]) {
     const mods = e.mods.filter(m => kinds.includes(m.kind));
-    if (mods.length) secs.push(mods.map(m => `<div class="m-${m.kind}">${esc(m.text)}</div>`).join(""));
+    if (mods.length) secs.push(mods.map(m => modHTML(e, m)).join(""));
   }
   const flags = [];
   if (!e.identified) flags.push(`<div class="corrupt">Unidentified</div>`);
@@ -162,6 +165,12 @@ function tooltipHTML(e) {
   return `<div class="tt" style="--rc:${rc}"><div class="head">${head}</div>
     ${secs.map(s => `<div class="sec">${s}</div>`).join("")}
     <div class="sec price">${priceHTML(e)}</div></div>`;
+}
+function modHTML(e, m) {
+  const why = e.result && e.result.left_out ? e.result.left_out[m.text] : null;
+  const tier = m.tier ? `<span class="tier" title="${m.level != null ? `affix level ${m.level}` : ""}">${esc(m.tier)}</span>` : "";
+  const out = why ? `<div class="why">not searched: ${esc(why)}</div>` : "";
+  return `<div class="m-${m.kind}${why ? " left" : ""}">${tier}${esc(m.text)}${out}</div>`;
 }
 function priceHTML(e) {
   const r = e.result;
@@ -174,7 +183,8 @@ function priceHTML(e) {
     h += `<table class="comps">${r.comparables.slice(0, 8).map(c =>
       `<tr><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
   }
-  if (r.notes && r.notes.length) h += `<ul class="notes">${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
+  const notes = (r.notes || []).filter(n => !n.startsWith("left out ("));  // shown on the mod lines instead
+  if (notes.length) h += `<ul class="notes">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
   return h;
 }
 function showTip(ev, e) {

@@ -47,6 +47,13 @@ ignored_stats = [
   "mana regeneration rate",
   "per enemy killed",
 ]
+
+# Low-tier affixes are left out of rare/magic searches too: an affix whose
+# tier needs less than this fraction of the item level (capped at 82) counts as
+# low tier. 0.5 on an item level 82 item: affixes below level 41. 0 = off.
+# (Uses the affix's required level, not the tier number: sources disagree on
+# which way PoE2 numbers its tiers.)
+min_mod_level_ratio = 0.5
 # White items below this item level are not priced.
 price_normal_bases_min_ilvl = 82
 

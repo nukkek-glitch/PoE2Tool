@@ -7,7 +7,8 @@ Strategy per item type (cheapest first, because search requests are the bottlene
 * uniques -> search by name + base
 * rares / magic -> search by base type + the item's stat rolls (min = roll * stat_min_ratio),
   folding resistances and life into pseudo totals and leaving out filler stats
-  (config `ignored_stats`). If nothing at all matches, require one stat fewer.
+  (config `ignored_stats`) and low-tier affixes (config `min_mod_level_ratio`).
+  If nothing at all matches, drop the weakest affix and search again.
 * normal items -> base type + item level, only above price_normal_bases_min_ilvl
 
 All prices are normalised to exalted orbs.
@@ -15,10 +16,12 @@ All prices are normalised to exalted orbs.
 
 from __future__ import annotations
 
+import json
 import logging
 import statistics
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .config import Config
@@ -50,6 +53,8 @@ class PriceResult:
     # The listings the estimate was based on, so you can see *why*:
     # [{"amount": 2, "currency": "exalted", "ex": 2.0, "account": "x#1", "indexed": "..."}]
     comparables: list[dict] = field(default_factory=list)
+    # Modifiers not used in the search, and why ("filler", "low tier ...", ...)
+    left_out: dict[str, str] = field(default_factory=dict)
     priced_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -99,6 +104,30 @@ class Pricer:
         self._bases: list[str] | None = None
         self._rates: dict[str, tuple[float | None, float]] = {}
         self._cache: dict[str, tuple[float, PriceResult]] = {}
+        # Affix name -> required level, learned from every listing fetched. Lets
+        # clipboard items (whose text has tiers but no levels) use the low-tier rule.
+        self._levels_path = Path(cfg.cache_dir) / "affix-levels.json"
+        self.mod_levels: dict[str, int] = self._load_levels()
+
+    def _load_levels(self) -> dict[str, int]:
+        try:
+            return {k: int(v) for k, v in json.loads(self._levels_path.read_text(encoding="utf-8")).items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def learn_affix_levels(self, items: list[dict]) -> None:
+        before = len(self.mod_levels)
+        for it in items:
+            for affixes in (((it or {}).get("extended") or {}).get("mods") or {}).values():
+                for a in affixes or []:
+                    if isinstance(a, dict) and a.get("name") and isinstance(a.get("level"), (int, float)):
+                        self.mod_levels[a["name"]] = int(a["level"])
+        if len(self.mod_levels) != before:
+            try:
+                self._levels_path.parent.mkdir(parents=True, exist_ok=True)
+                self._levels_path.write_text(json.dumps(self.mod_levels), encoding="utf-8")
+            except OSError:
+                log.warning("could not save %s", self._levels_path)
 
     @property
     def instant(self) -> bool:
@@ -261,23 +290,44 @@ class Pricer:
     def _is_ignored(self, norm_text: str) -> bool:
         return any(w.lower() in norm_text for w in self.cfg.ignored_stats)
 
-    def _stat_filters(self, item: Item) -> tuple[list[dict], list[str], list[str], int]:
-        """(filters, unmatched mod texts, ignored mod texts, number of mods considered)."""
+    def low_tier_cutoff(self, item: Item) -> float | None:
+        """Affix level below which a mod counts as low tier for this item (None = feature off).
+
+        Tier *numbers* are not used: sources disagree on whether PoE2 counts them up
+        or down. The level an affix tier requires is unambiguous: higher = better.
+        """
+        ratio = self.cfg.min_mod_level_ratio
+        if ratio <= 0:
+            return None
+        return ratio * min(item.ilvl or 82, 82)
+
+    def _stat_filters(self, item: Item) -> tuple[list[dict], dict[str, str], int]:
+        """Build stat filters for a rare/magic item.
+
+        Returns (filters, {mod text: why it was left out}, number of mods considered).
+        Each filter carries a private "_level" (affix level, if known) used to decide
+        which filter to drop first when nothing matches; it's stripped before sending.
+        """
         cat = self.stats
         filters: list[dict] = []
-        unmatched: list[str] = []
-        ignored: list[str] = []
+        left_out: dict[str, str] = {}
         ratio = self.cfg.stat_min_ratio
+        cutoff = self.low_tier_cutoff(item)
+        for mod in item.mods:
+            if mod.level is None and mod.affix in self.mod_levels:
+                mod.level = self.mod_levels[mod.affix]
 
+        # Resistances and life are summed into pseudo totals whatever their tier:
+        # several mediocre resistances still make a sellable ring.
         res, life, folded = pseudo_totals(item)
         res_pseudo = cat.total_resistance_pseudo()
         life_pseudo = cat.total_life_pseudo()
         use_res = res > 0 and res_pseudo is not None
         use_life = life > 0 and life_pseudo is not None
         if use_res:
-            filters.append({"id": res_pseudo.id, "value": {"min": int(res * ratio)}})
+            filters.append({"id": res_pseudo.id, "value": {"min": int(res * ratio)}, "_level": None})
         if use_life:
-            filters.append({"id": life_pseudo.id, "value": {"min": int(life * ratio)}})
+            filters.append({"id": life_pseudo.id, "value": {"min": int(life * ratio)}, "_level": None})
 
         considered = 0
         for mod in item.mods_of("explicit", "fractured", "desecrated", "crafted"):
@@ -288,56 +338,75 @@ class Pricer:
                     considered += 1
                     continue
             if self._is_ignored(norm):
-                ignored.append(mod.text)
+                left_out[mod.text] = "filler"
+                continue
+            if cutoff is not None and mod.level is not None and mod.level < cutoff:
+                left_out[mod.text] = f"low tier (affix level {mod.level} < {cutoff:.0f})"
                 continue
             considered += 1
             match = cat.match(mod, prefer_local=item.has_local_mods)
             if match is None:
-                unmatched.append(mod.text)
+                left_out[mod.text] = "no matching trade stat"
                 continue
-            f: dict[str, Any] = {"id": match.stat_id}
+            f: dict[str, Any] = {"id": match.stat_id, "_level": mod.level, "_text": mod.text}
             if match.value is not None:
                 v = match.value * ratio if match.value > 0 else match.value / ratio
                 f["value"] = {"min": round(v, 2) if abs(v) < 10 else int(v)}
             if not any(x["id"] == f["id"] for x in filters):
                 filters.append(f)
-        return filters, unmatched, ignored, considered
+        return filters, left_out, considered
 
     def _price_by_stats(self, item: Item) -> PriceResult:
-        filters, unmatched, ignored, considered = self._stat_filters(item)
+        filters, left_out, considered = self._stat_filters(item)
         if not filters:
-            return PriceResult(status="no_data", method="stats",
-                               notes=["no modifiers could be matched to trade stats"] +
-                                     [f"unmatched: {t}" for t in unmatched])
+            low = [t for t, why in left_out.items() if why.startswith("low tier")]
+            note = ("every modifier is low tier or filler - most likely vendor trash" if low
+                    else "no modifiers could be matched to trade stats")
+            return PriceResult(status="no_data", method="stats", notes=[note], left_out=left_out)
         rarity = "rare" if item.rarity == "Rare" else "magic"
-        n = len(filters)
-        floor = min(n, 2)
-        attempts = list(range(n, floor - 1, -1))[: max(1, self.cfg.max_searches_per_item)]
         best: PriceResult | None = None
         searches = 0
-        for required in attempts:
+        active = list(filters)
+        dropped: list[str] = []
+        count_min: int | None = None
+        for attempt in range(max(1, self.cfg.max_searches_per_item)):
             q = self._base_query(item, rarity)
-            group = {"type": "and", "filters": filters} if required == n else \
-                    {"type": "count", "value": {"min": required}, "filters": filters}
-            q["stats"] = [group]
+            clean = [{k: v for k, v in f.items() if not k.startswith("_")} for f in active]
+            q["stats"] = [{"type": "and", "filters": clean} if count_min is None else
+                          {"type": "count", "value": {"min": count_min}, "filters": clean}]
             res = self._search_and_estimate(item, q, method="stats")
             searches += res.searches_used
-            if required < n:
-                res.notes.append(f"relaxed: comparables match {required} of {n} stat filters")
-                res.confidence = "low"
             best = res
             # Only relax when nothing comparable exists: relaxed matches lack some of
             # this item's stats and would drag the estimate down.
-            if res.listings > 0 or res.status == "error":
+            if res.listings > 0 or res.status == "error" or len(active) <= 1:
+                break
+            leveled = [f for f in active if f.get("_level") is not None]
+            if leveled:
+                # Drop the weakest affix: it's the least likely to be what buyers pay for.
+                weakest = min(leveled, key=lambda f: f["_level"])
+                active.remove(weakest)
+                dropped.append(weakest.get("_text", weakest["id"]))
+            elif len(active) > 2:
+                count_min = len(active) - 1 - attempt
+                if count_min < 2:
+                    break
+            else:
                 break
         assert best is not None
         best.searches_used = searches
-        if ignored:
-            best.notes.append("left out as filler: " + "; ".join(ignored))
-        if unmatched:
-            best.notes.extend(f"not used in search: {t}" for t in unmatched)
-            if considered and len(unmatched) / considered > 0.3:
-                best.confidence = "low"
+        best.left_out = left_out
+        if dropped:
+            best.notes.append("relaxed: also matched items without " + "; ".join(dropped))
+            best.confidence = "low"
+        if count_min is not None:
+            best.notes.append(f"relaxed: comparables match {count_min} of {len(active)} stat filters")
+            best.confidence = "low"
+        for text, why in left_out.items():
+            best.notes.append(f"left out ({why}): {text}")
+        unmatched = [t for t, why in left_out.items() if why == "no matching trade stat"]
+        if considered and len(unmatched) / considered > 0.3:
+            best.confidence = "low"
         if best.status == "no_data":
             best.notes.insert(0, "no comparable listings - usually means low value, but unusual combos also land here")
         return best
@@ -368,6 +437,7 @@ class Pricer:
             return res
         # 20 listings: enough to see the price floor, and only two fetch requests.
         fetched = self.api.fetch(ids[:20], sid)
+        self.learn_affix_levels([r.get("item") for r in fetched])
         own = self.cfg.account_name.strip().lower()
         prices, comparables, seen_accounts = [], [], set()
         for r in fetched:

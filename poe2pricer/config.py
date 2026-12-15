@@ -50,6 +50,10 @@ class Config:
     # They rarely change the price, but requiring them shrinks the pool of comparable
     # items to a few overpriced ones. Edit to taste.
     ignored_stats: list = field(default_factory=lambda: list(DEFAULT_IGNORED_STATS))
+    # Rare/magic affixes whose tier requires less than this fraction of the item's
+    # level (capped at 82) are treated as low tier and left out of the search.
+    # 0.5 on an ilvl 82 item: affixes below level 41 are ignored. 0 = off.
+    min_mod_level_ratio: float = 0.5
     # Normal (white) items below this item level are not priced at all.
     price_normal_bases_min_ilvl: int = 82
 

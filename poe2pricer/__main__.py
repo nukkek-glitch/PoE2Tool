@@ -188,6 +188,14 @@ def cmd_diagnose(cfg: Config, args) -> int:
              "sort": {"price": "asc"}}
         data = api.search(q)
         print(f"Test search (rare Sapphire Rings, status={cfg.listing_status}): {data.get('total', 0)} results")
+        if data.get("result"):
+            sample = (api.fetch(data["result"][:1], data.get("id", "")) or [{}])[0].get("item") or {}
+            affixes = ((sample.get("extended") or {}).get("mods") or {}).get("explicit") or []
+            shown = [f"{a.get('tier', '?')} '{a.get('name', '?')}' lvl {a.get('level', '?')}" for a in affixes[:4]]
+            if any(isinstance(a, dict) and "level" in a for a in affixes):
+                print(f"Affix tier data present (low-tier filtering active): {'; '.join(shown)}")
+            else:
+                print("!! trade results carry no affix levels - low-tier filtering will only use what it can learn")
         if cfg.account_name:
             from .sources.listed import account_query
             data = api.search(account_query(cfg.account_name))

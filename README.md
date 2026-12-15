@@ -29,9 +29,11 @@ Both run at the same time when you start the exe.
 
 ## Install (Windows, .exe)
 
-1. On GitHub, open this repository's **Actions** tab, then the latest green
-   **Build Windows exe** run. Download **poe2pricer-windows** under
-   *Artifacts*, and unzip it into a folder of its own, e.g. `C:\Games\poe2pricer\`.
+1. On GitHub, open this repository's **Releases** and download
+   `poe2pricer-windows.zip` from the latest one. Unzip it into a folder of its
+   own, e.g. `C:\Games\poe2pricer\`. Updating means unzipping over the old
+   files: your `config.toml` and saved results stay. Builds of unreleased
+   changes are under **Actions → Build Windows exe → Artifacts**.
 2. Double-click `poe2pricer.exe`. On first run it creates `config.toml` next to
    itself and opens it in Notepad. Set `league`, `account_name` and `contact`,
    save, and close Notepad.
@@ -157,7 +159,22 @@ ignores clusters of bait offers at the cheap end.
 - **Any other status (whisper listings).** The cheapest listings are often
   bait or AFK sellers, so very low outliers are dropped first.
 
-The hover tooltip lists the comparables behind every estimate. If a price
+**Low-tier affixes are left out too.** Trade data includes each affix's tier
+and the item level that tier requires. An affix needing less than half the
+item's level (`min_mod_level_ratio`, item level capped at 82) counts as low
+tier: it doesn't make the item valuable, so it isn't required in the search.
+If *every* modifier is low tier or filler, the item goes straight to VENDOR
+without spending a search. When a search finds nothing, the weakest affix is
+dropped first. The tool deliberately uses the required level rather than the
+tier number, because sources disagree on whether PoE2 counts tiers up or down.
+
+For Ctrl+C items, the copied text has no affix levels. With **Ctrl+Alt+C**
+(advanced copy) it does include affix names, and the tool fills in their
+levels from the listings it has already fetched. This knowledge builds up over
+time and is saved in `.cache/affix-levels.json`.
+
+The hover tooltip shows each modifier's tier, greys out the ones that weren't
+searched (and why), and lists the comparables behind every estimate. If a price
 looks wrong, check whether those listings really are comparable, and adjust
 `ignored_stats` or `stat_min_ratio`.
 
@@ -190,6 +207,8 @@ assumptions most likely to need adjusting:
 
 - That the account filter returns all of an account's listings, and that
   `listing.stash` carries the tab name and position. `diagnose` shows both.
+- That trade results include affix tiers and levels. `diagnose` prints a
+  sample, or a warning if they're missing.
 - The `misc_filters.corrupted` filter name in trade2 queries.
 
 `poe2pricer -v watch` logs every query and error.

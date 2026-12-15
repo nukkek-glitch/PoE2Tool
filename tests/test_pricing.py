@@ -105,7 +105,7 @@ def test_rare_query_uses_pseudo_and_converts_currency(api, cfg):
 
 
 def test_rare_relaxes_only_when_nothing_found(api, cfg):
-    cfg.max_searches_per_item = 3
+    cfg.max_searches_per_item = 3  # no affix levels known: falls back to "n-1 of n" count groups
     api.search_responses = [
         {"id": "s1", "result": [], "total": 0},
         {"id": "s2", "result": ["i1"], "total": 1},
@@ -197,13 +197,13 @@ Allies in your Presence deal 4 to 11 added Attack Physical Damage
 
 
 def test_filler_stats_left_out(api, cfg):
-    from poe2pricer.stats import StatCatalog
     api.search_responses = [{"id": "s1", "result": ["a"], "total": 1}]
     api.fetch_responses["s1"] = [listing(2, account="z")]
     res = Pricer(api, cfg).price(parse_clipboard(SCEPTRE))
     ids = [f["id"] for f in api.searches[0]["query"]["stats"][0]["filters"]]
     assert all("mana" not in i for i in ids)
-    assert any("left out as filler: 33% increased Mana Regeneration Rate" in n for n in res.notes)
+    assert res.left_out == {"33% increased Mana Regeneration Rate": "filler"}
+    assert any("left out (filler): 33% increased Mana Regeneration Rate" in n for n in res.notes)
 
 
 def test_item_itself_not_its_own_comparable(api, cfg):
@@ -213,3 +213,72 @@ def test_item_itself_not_its_own_comparable(api, cfg):
     api.fetch_responses["u"] = [dict(listing(1, account="someone"), id="mine"), dict(listing(7, account="x"), id="b")]
     res = Pricer(api, cfg).price(item)
     assert res.listings == 1 and res.value_ex == 7
+
+
+ADVANCED_RING = """Item Class: Rings
+Rarity: Rare
+Storm Loop
+Sapphire Ring
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Elemental, Cold, Resistance }
++20(20-30)% to Cold Resistance (implicit)
+--------
+{ Prefix Modifier "Hale" (Tier: 7) — Life }
++30(25-34) to maximum Life
+{ Suffix Modifier "of the Fox" (Tier: 2) — Attribute }
++28(25-28) to Dexterity
+{ Suffix Modifier "of Speed" (Tier: 3) — Speed }
+12% increased Movement Speed
+"""
+
+
+def test_advanced_copy_tiers_parsed():
+    item = parse_clipboard(ADVANCED_RING)
+    tiers = {m.text: (m.affix, m.tier) for m in item.mods}
+    assert tiers["+30 to maximum Life"] == ("Hale", "P7")
+    assert tiers["+28 to Dexterity"] == ("of the Fox", "S2")
+    assert tiers["+20% to Cold Resistance"] == ("", "")
+
+
+def test_low_tier_affixes_left_out_using_learned_levels(api, cfg):
+    pricer = Pricer(api, cfg)
+    # levels learned earlier from fetched listings; "of Speed" is weak at level 10
+    pricer.learn_affix_levels([{"extended": {"mods": {"explicit": [
+        {"name": "of the Fox", "tier": "S2", "level": 60}, {"name": "of Speed", "tier": "S3", "level": 10}]}}}])
+    api.search_responses = [{"id": "s1", "result": ["a"], "total": 1}]
+    api.fetch_responses["s1"] = [listing(3, account="z")]
+    res = pricer.price(parse_clipboard(ADVANCED_RING))
+    ids = [f["id"] for f in api.searches[0]["query"]["stats"][0]["filters"]]
+    assert "explicit.ms" not in ids and "explicit.dex" in ids
+    assert res.left_out["12% increased Movement Speed"].startswith("low tier (affix level 10 < 41)")
+    # learned levels persist for the next run
+    assert Pricer(api, cfg).mod_levels["of Speed"] == 10
+    # private bookkeeping keys never reach the trade site
+    assert all(not k.startswith("_") for f in api.searches[0]["query"]["stats"][0]["filters"] for k in f)
+
+
+def test_all_low_tier_means_no_search(api, cfg):
+    item = parse_clipboard(SCEPTRE)
+    for m in item.mods:
+        m.level = 1
+    item.ilvl = 80
+    res = Pricer(api, cfg).price(item)
+    assert api.searches == [] and res.verdict == "VENDOR"
+    assert "low tier" in res.notes[0]
+
+
+def test_relaxation_drops_weakest_affix_first(api, cfg):
+    cfg.min_mod_level_ratio = 0  # keep every affix in the first search
+    item = parse_clipboard(ADVANCED_BOOTS)
+    levels = {"+120 to maximum Life": 70, "62% increased Armour": 15, "30% increased Movement Speed": 55}
+    for m in item.mods:
+        m.level = levels[m.text]
+    api.search_responses = [{"id": "s1", "result": [], "total": 0}, {"id": "s2", "result": ["a"], "total": 1}]
+    api.fetch_responses["s2"] = [listing(9, account="z")]
+    res = Pricer(api, cfg).price(item)
+    second = [f["id"] for f in api.searches[1]["query"]["stats"][0]["filters"]]
+    assert api.searches[1]["query"]["stats"][0]["type"] == "and"
+    assert "explicit.armour_local" not in second and "explicit.ms" in second
+    assert any("without 62% increased Armour" in n for n in res.notes) and res.confidence == "low"

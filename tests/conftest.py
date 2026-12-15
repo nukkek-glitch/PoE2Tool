@@ -117,8 +117,8 @@ class FakeAPI:
 
 
 @pytest.fixture
-def cfg():
-    return Config(league="Test", account_name="Me#0001")
+def cfg(tmp_path):
+    return Config(league="Test", account_name="Me#0001", cache_dir=str(tmp_path / "cache"))
 
 
 @pytest.fixture

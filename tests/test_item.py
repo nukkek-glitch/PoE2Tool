@@ -122,3 +122,32 @@ def test_from_trade_json_with_hashes():
         ("explicit", "+87 to maximum Life", "explicit.life"),
         ("explicit", "+38% to Fire Resistance", "explicit.fire_res"),
     ]
+
+
+def test_trade_hashes_follow_line_order_and_point_at_affixes():
+    # Line order differs from affix order, and one affix (index 0) feeds two lines.
+    data = {
+        "frameType": 2, "name": "X", "typeLine": "Plated Greaves", "baseType": "Plated Greaves",
+        "explicitMods": ["+50 to Armour", "+20 to maximum Life", "30% increased Movement Speed"],
+        "extended": {
+            "mods": {"explicit": [
+                {"name": "Hybrid", "tier": "P3", "level": 50},
+                {"name": "of Speed", "tier": "S1", "level": 65},
+            ]},
+            "hashes": {"explicit": [
+                ["explicit.armour", [0]], ["explicit.life", [0]], ["explicit.ms", [1]],
+            ]},
+        },
+    }
+    mods = from_trade_json(data).mods
+    assert [(m.stat_id, m.affix, m.tier, m.level) for m in mods] == [
+        ("explicit.armour", "Hybrid", "P3", 50),
+        ("explicit.life", "Hybrid", "P3", 50),
+        ("explicit.ms", "of Speed", "S1", 65),
+    ]
+
+
+def test_trade_hashes_ignored_when_counts_disagree():
+    data = {"frameType": 2, "typeLine": "Ring", "explicitMods": ["+1 to a", "+2 to b"],
+            "extended": {"hashes": {"explicit": [["explicit.a", [0]]]}}}
+    assert [m.stat_id for m in from_trade_json(data).mods] == [None, None]

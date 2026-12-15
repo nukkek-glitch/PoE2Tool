@@ -45,7 +45,7 @@ class Entry:
             "corrupted": it.corrupted,
             "properties": it.properties,
             "requirements": it.requirements,
-            "mods": [{"text": m.text, "kind": m.kind} for m in it.mods],
+            "mods": [{"text": m.text, "kind": m.kind, "tier": m.tier, "level": m.level} for m in it.mods],
             "note": it.note,
             "icon": it.icon,
             "w": it.w, "h": it.h, "x": it.x, "y": it.y,
