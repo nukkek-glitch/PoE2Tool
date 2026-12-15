@@ -1,12 +1,15 @@
 # Builds poe2pricer.exe on a Windows runner.
 # Every push: download it from the run's "Artifacts" section (Actions tab).
-# Pushing a tag like v0.1.0: also attaches it to a GitHub Release.
+# Publishing a GitHub Release for a tag like v0.2.0 (or pushing such a tag):
+# the zip is also attached to that release.
 name: Build Windows exe
 
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
