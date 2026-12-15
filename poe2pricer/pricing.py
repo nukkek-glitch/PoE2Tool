@@ -229,6 +229,26 @@ class Pricer:
         self._rates[currency] = (value, time.time())
         return value
 
+    def rates_changed(self, r: PriceResult, tolerance: float = 0.5) -> bool:
+        """Was any comparable converted at a rate more than `tolerance` off today's?
+
+        Loose on purpose: normal market drift shouldn't cost searches, but a
+        conversion that was wildly wrong (chaos at 200 ex instead of 7) should.
+        """
+        if r.method in ("exchange", "poe.ninja"):
+            return False
+        for c in r.comparables or []:
+            amount, cur, ex = c.get("amount"), c.get("currency"), c.get("ex")
+            if not amount or not cur or ex is None or cur == BASE_CURRENCY:
+                continue
+            try:
+                now = self.rate(cur)
+            except TradeAPIError:
+                continue
+            if now and abs(ex / amount / now - 1) > tolerance:
+                return True
+        return False
+
     def reset_rates(self) -> None:
         """Forget rates and cached searches (after a league switch)."""
         self._rates.clear()

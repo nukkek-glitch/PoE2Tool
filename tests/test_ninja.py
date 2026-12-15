@@ -113,3 +113,22 @@ def test_app_settings_saved_and_applied(cfg, tmp_path):
     assert cfg.league == "New" and cfg.listed_stash_names == ["Dump", "10"]
     assert tomllib.loads(p.read_text(encoding="utf-8")) == {"league": "New", "listed_stash_names": ["Dump", "10"]}
     assert app.apply_settings({"league": "New"}) == "nothing changed"
+
+
+def test_items_priced_with_a_broken_rate_are_requeued(api, cfg, tmp_path):
+    from pathlib import Path
+    from poe2pricer.pricing import PriceResult
+    from poe2pricer.store import Store
+    from poe2pricer.worker import Worker
+    from .test_item import RARE_RING
+    pricer = Pricer(api, cfg, ninja=FakeNinja({"Currency": CURRENCY}))
+    store = Store(Path(tmp_path) / "items.json")
+    bad = store.add(parse_clipboard(RARE_RING))
+    store.set_state(bad.id, "done", PriceResult(status="ok", method="stats", value_ex=1500, comparables=[
+        {"amount": 5, "currency": "chaos", "ex": 1000}, {"amount": 1, "currency": "exalted", "ex": 1}]))
+    ok = store.add(parse_clipboard(RARE_RING.replace("Item Level: ", "Item Level: 1")))
+    store.set_state(ok.id, "done", PriceResult(status="ok", method="stats", value_ex=40, comparables=[
+        {"amount": 5, "currency": "chaos", "ex": 36.0}]))  # ordinary drift from 6.79
+    worker = Worker(pricer, store, quiet=True)
+    assert worker.requeue_stale_rates() == 1
+    assert store.get(bad.id).state == "queued" and store.get(ok.id).state == "done"

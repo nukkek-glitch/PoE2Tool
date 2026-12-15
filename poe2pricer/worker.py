@@ -68,11 +68,30 @@ class Worker:
         self.store.set_state(eid, "queued")
         self._enqueue(eid)
 
+    def requeue_stale_rates(self) -> int:
+        """Re-price items whose comparables were converted with a very different
+        currency rate than today's (e.g. prices from before a rate bug was fixed)."""
+        n = 0
+        for eid in self.store.all_ids():
+            e = self.store.get(eid)
+            if e and e.state == "done" and e.result and self.pricer.rates_changed(e.result):
+                self.requeue(eid)
+                n += 1
+        return n
+
     def _run(self) -> None:
-        if self.store.divine_ex is None:
-            self.store.divine_ex = self.pricer.divine_rate()
-            if self.store.divine_ex:
-                print(f"1 divine ≈ {self.store.divine_ex:.1f} exalted")
+        self.store.divine_ex = self.pricer.divine_rate() or self.store.divine_ex
+        if self.store.divine_ex:
+            print(f"1 divine ≈ {self.store.divine_ex:.1f} exalted")
+        try:
+            chaos = self.pricer.rate("chaos")
+            if chaos:
+                print(f"1 chaos ≈ {chaos:.2f} exalted")
+            stale = self.requeue_stale_rates()
+            if stale:
+                print(f"re-pricing {stale} item(s) priced with outdated currency rates")
+        except Exception:  # never keep the worker from starting
+            log.exception("rate check failed")
         while True:
             eid = self.q.get()
             entry = self.store.get(eid)

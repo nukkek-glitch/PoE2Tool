@@ -85,7 +85,11 @@
   .rates-bar { display:flex; gap:10px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
   input[type=text], input[type=search], select { background:var(--panel); color:var(--text); border:1px solid var(--line);
     border-radius:4px; padding:5px 8px; font:inherit; font-size:13px; }
-  .rates td.icon img { width:28px; height:28px; }
+  .rates table { table-layout:fixed; }
+  .rates th.num { text-align:right; }
+  .rates td { padding:3px 10px; }
+  .rates td.icon img { width:44px; height:44px; }
+  .rates col.c-icon { width:64px; } .rates col.c-num { width:11%; }
   .rates h3 { margin:16px 0 4px; font-size:14px; color:var(--maybe); font-weight:600; }
   .up { color:var(--sell); } .down { color:var(--check); } .low-vol { opacity:.55; }
 
@@ -315,18 +319,21 @@ function ratesBody() {
   const d = ratesData.divine_ex, c = ratesData.chaos_ex;
   const groups = new Map();
   for (const p of ratesData.items) {
-    if (q && !p.name.toLowerCase().includes(q) && !p.category.toLowerCase().includes(q)) continue;
-    if (!groups.has(p.category)) groups.set(p.category, []);
-    groups.get(p.category).push(p);
+    // Cheap currency gets its own table, where "per exalted" is the readable number.
+    const cat = p.category === "Currency" && p.ex < 1 ? "Lesser currency (under 1 exalted)" : p.category;
+    if (q && !p.name.toLowerCase().includes(q) && !cat.toLowerCase().includes(q)) continue;
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat).push(p);
   }
   if (!groups.size) return `<div class="empty">No matches.</div>`;
   let h = "";
   for (const [cat, list] of groups) {
     list.sort((a, b) => b.ex - a.ex);
-    h += `<h3>${esc(cat)}</h3><table><thead><tr><th></th><th>Item</th><th class="num">exalted</th><th class="num">chaos</th><th class="num">divine</th><th class="num">7 days</th><th class="num" title="poe.ninja trade volume (relative; low = few trades, less reliable)">traded volume</th></tr></thead><tbody>
+    h += `<h3>${esc(cat)}</h3><table><colgroup><col class="c-icon"><col>${'<col class="c-num">'.repeat(6)}</colgroup>
+      <thead><tr><th></th><th>Item</th><th class="num">exalted</th><th class="num" title="how many you get for 1 exalted">per exalted</th><th class="num">chaos</th><th class="num">divine</th><th class="num">7 days</th><th class="num" title="poe.ninja trade volume (relative; low = few trades, less reliable)">traded volume</th></tr></thead><tbody>
       ${list.map(p => `<tr class="${p.volume_div < 1 ? "low-vol" : ""}">
         <td class="icon">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : ""}</td>
-        <td>${esc(p.name)}</td><td class="num">${sig(p.ex)}</td>
+        <td>${esc(p.name)}</td><td class="num">${sig(p.ex)}</td><td class="num">${p.ex < 1 ? sig(1 / p.ex) : ""}</td>
         <td class="num">${c ? sig(p.ex / c) : "–"}</td><td class="num">${d ? sig(p.ex / d) : "–"}</td>
         <td class="num ${p.change_7d > 0 ? "up" : p.change_7d < 0 ? "down" : ""}">${p.change_7d == null ? "" : `${p.change_7d > 0 ? "+" : ""}${p.change_7d.toFixed(0)}%`}</td>
         <td class="num">${sig(p.volume_div)}</td></tr>`).join("")}</tbody></table>`;

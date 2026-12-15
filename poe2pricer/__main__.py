@@ -132,7 +132,7 @@ class App:
         items = [p.to_dict() for p in self.pricer.ninja.all()]
         msg = "" if items else "poe.ninja has no data for this league (or is unreachable)"
         return {"source": "poe.ninja", "items": items, "message": msg,
-                "divine_ex": self.store.divine_ex, "chaos_ex": self.pricer.cached_rate("chaos")}
+                "divine_ex": self.store.divine_ex, "chaos_ex": self.pricer.rate("chaos")}
 
     def start_ui(self, open_browser: bool) -> None:
         from .web import serve_in_background
