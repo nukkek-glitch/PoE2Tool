@@ -118,7 +118,12 @@ class Pricer:
     def learn_affix_levels(self, items: list[dict]) -> None:
         before = len(self.mod_levels)
         for it in items:
-            for affixes in (((it or {}).get("extended") or {}).get("mods") or {}).values():
+            it = it or {}
+            groups = list(((it.get("extended") or {}).get("mods") or {}).values())
+            # Mod lines given as objects carry their affixes inline.
+            for key in ("explicitMods", "implicitMods", "fracturedMods", "desecratedMods", "craftedMods"):
+                groups.extend(e.get("mods") for e in it.get(key) or [] if isinstance(e, dict))
+            for affixes in groups:
                 for a in affixes or []:
                     if isinstance(a, dict) and a.get("name") and isinstance(a.get("level"), (int, float)):
                         self.mod_levels[a["name"]] = int(a["level"])

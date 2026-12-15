@@ -151,3 +151,21 @@ def test_trade_hashes_ignored_when_counts_disagree():
     data = {"frameType": 2, "typeLine": "Ring", "explicitMods": ["+1 to a", "+2 to b"],
             "extended": {"hashes": {"explicit": [["explicit.a", [0]]]}}}
     assert [m.stat_id for m in from_trade_json(data).mods] == [None, None]
+
+
+def test_trade_mod_lines_as_objects():
+    data = {"frameType": 2, "name": "X", "typeLine": "Sapphire Ring", "baseType": "Sapphire Ring",
+            "implicitMods": ["+20% to [Resistances|Cold Resistance]"],
+            "explicitMods": [
+                {"description": "+87 to maximum [Life]", "hash": "explicit.life",
+                 "mods": [{"name": "Hale", "tier": "P4", "level": 44, "magnitudes": [{"min": "80", "max": "89"}]}]},
+                {"description": "+5 to [Dexterity]", "hash": "explicit.dex", "mods": [{"name": "of the Mongoose", "tier": "S9"}]},
+                {"description": "", "hash": "explicit.broken"},
+                42,
+            ]}
+    mods = from_trade_json(data).mods
+    assert [(m.kind, m.text, m.stat_id, m.affix, m.tier, m.level) for m in mods] == [
+        ("implicit", "+20% to Cold Resistance", None, "", "", None),
+        ("explicit", "+87 to maximum Life", "explicit.life", "Hale", "P4", 44),
+        ("explicit", "+5 to Dexterity", "explicit.dex", "of the Mongoose", "S9", None),
+    ]

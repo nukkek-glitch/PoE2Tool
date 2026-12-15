@@ -282,3 +282,22 @@ def test_relaxation_drops_weakest_affix_first(api, cfg):
     assert api.searches[1]["query"]["stats"][0]["type"] == "and"
     assert "explicit.armour_local" not in second and "explicit.ms" in second
     assert any("without 62% increased Armour" in n for n in res.notes) and res.confidence == "low"
+
+
+def test_affix_levels_learned_from_inline_mod_objects(api, cfg):
+    pricer = Pricer(api, cfg)
+    pricer.learn_affix_levels([{"explicitMods": [
+        {"description": "+87 to maximum Life", "mods": [{"name": "Hale", "tier": "P4", "level": 44}]},
+        "plain text line"]}])
+    assert pricer.mod_levels == {"Hale": 44}
+
+
+def test_diagnose_sample_description(api, cfg, capsys, tmp_path):
+    from poe2pricer.__main__ import describe_trade_sample
+    api.fetch_responses["s"] = [{"id": "a", "item": {"explicitMods": [
+        {"description": "+87 to maximum Life", "hash": "explicit.life", "mods": [{"name": "Hale", "tier": "P4", "level": 44}]}]}}]
+    describe_trade_sample(api, {"id": "s", "result": ["a"]}, cfg)
+    out = capsys.readouterr().out
+    assert "explicitMods are dict" in out and "P4/lvl 44: +87 to maximum Life" in out
+    assert "low-tier filtering is active" in out
+    assert (tmp_path / "cache" / "trade-sample.json").exists()

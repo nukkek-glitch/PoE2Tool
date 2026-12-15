@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 
 from .config import Config, load_config
-from .item import Item, parse_clipboard
+from .item import Item, from_trade_json, parse_clipboard
 from .paths import app_dir, is_frozen, read_resource
 from .pricing import Pricer, robust_ratio
 from .sources.listed import ListedPoller
@@ -189,13 +189,7 @@ def cmd_diagnose(cfg: Config, args) -> int:
         data = api.search(q)
         print(f"Test search (rare Sapphire Rings, status={cfg.listing_status}): {data.get('total', 0)} results")
         if data.get("result"):
-            sample = (api.fetch(data["result"][:1], data.get("id", "")) or [{}])[0].get("item") or {}
-            affixes = ((sample.get("extended") or {}).get("mods") or {}).get("explicit") or []
-            shown = [f"{a.get('tier', '?')} '{a.get('name', '?')}' lvl {a.get('level', '?')}" for a in affixes[:4]]
-            if any(isinstance(a, dict) and "level" in a for a in affixes):
-                print(f"Affix tier data present (low-tier filtering active): {'; '.join(shown)}")
-            else:
-                print("!! trade results carry no affix levels - low-tier filtering will only use what it can learn")
+            describe_trade_sample(api, data, cfg)
         if cfg.account_name:
             from .sources.listed import account_query
             data = api.search(account_query(cfg.account_name))
@@ -232,6 +226,33 @@ def _enable_windows_colors() -> None:
             kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
     except Exception:
         pass
+
+
+def describe_trade_sample(api: TradeAPI, data: dict, cfg: Config) -> None:
+    """Show where (and whether) trade results carry affix tiers, and save one raw result."""
+    import json
+    raw = (api.fetch(data["result"][:1], data.get("id", "")) or [{}])[0]
+    path = Path(cfg.cache_dir) / "trade-sample.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    item = raw.get("item") or {}
+    ext = item.get("extended") or {}
+    explicit = item.get("explicitMods") or []
+    first = explicit[0] if explicit else None
+    print(f"Sample item: explicitMods are {type(first).__name__ if first is not None else 'missing'}; "
+          f"extended keys: {sorted(ext)}; extended.mods keys: {sorted(ext.get('mods') or {})}")
+    print(f"  first explicit mod: {json.dumps(first)[:300]}")
+    parsed = from_trade_json(item)
+    tiers = [f"{m.tier or '?'}/lvl {m.level if m.level is not None else '?'}: {m.text}"
+             for m in parsed.mods if m.kind == "explicit"][:4]
+    print("  parsed: " + ("; ".join(tiers) or "no explicit mods"))
+    if any(m.level is not None for m in parsed.mods):
+        print("Affix levels present - low-tier filtering is active.")
+    elif any(m.tier for m in parsed.mods):
+        print("!! tiers present but no affix levels - low-tier filtering inactive (send this output to the developer)")
+    else:
+        print("!! no affix tier data found - low-tier filtering inactive (send this output to the developer)")
+    print(f"  raw sample saved to {path}")
 
 
 def main(argv: list[str] | None = None) -> int:

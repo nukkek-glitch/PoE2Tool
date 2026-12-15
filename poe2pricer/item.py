@@ -206,6 +206,8 @@ def _parse_body_line(item: Item, line: str) -> None:
 
 
 # --------------------------------------------------------------------------- trade JSON
+# Mod lines may come as plain strings (with tier info in item.extended.mods/hashes)
+# or as objects carrying their own affix info; both are handled.
 _JSON_MOD_KEYS = {
     "implicitMods": "implicit",
     "explicitMods": "explicit",
@@ -249,9 +251,12 @@ def from_trade_json(data: dict, listing: dict | None = None) -> Item:
     hashes = extended.get("hashes") or {}
     affix_lists = extended.get("mods") or {}
     for key, kind in _JSON_MOD_KEYS.items():
-        texts = data.get(key) or []
-        mods = [Mod(text=strip_markup(t), kind=kind) for t in texts]
-        _attach_trade_hashes(mods, hashes.get(kind) or [], affix_lists.get(kind) or [])
+        entries = data.get(key) or []
+        if all(isinstance(e, str) for e in entries):
+            mods = [Mod(text=strip_markup(e), kind=kind) for e in entries]
+            _attach_trade_hashes(mods, hashes.get(kind) or [], affix_lists.get(kind) or [])
+        else:
+            mods = [m for m in (_mod_from_object(e, kind) for e in entries) if m]
         item.mods.extend(mods)
     if listing:
         stash = listing.get("stash") or {}
@@ -277,6 +282,39 @@ def _format_property(name: str, values: list) -> str:
     return f"{name}: {', '.join(vals)}" if vals else name
 
 
+def _mod_from_object(entry, kind: str) -> Mod | None:
+    """Mod line given as an object, as some PoE2 trade results do:
+    {"description": "+87 to maximum Life", "hash": "explicit.stat_...", "mods": [{name, tier, level, magnitudes}]}
+    """
+    if isinstance(entry, str):
+        return Mod(text=strip_markup(entry), kind=kind)
+    if not isinstance(entry, dict):
+        return None
+    text = entry.get("description") or entry.get("text") or ""
+    if not isinstance(text, str) or not text:
+        return None
+    mod = Mod(text=strip_markup(text), kind=kind)
+    if isinstance(entry.get("hash"), str):
+        mod.stat_id = entry["hash"]
+    _apply_affixes(mod, [a for a in entry.get("mods") or [] if isinstance(a, dict)])
+    return mod
+
+
+def affix_level(affix: dict) -> int | None:
+    lvl = affix.get("level")
+    return int(lvl) if isinstance(lvl, (int, float)) else None
+
+
+def _apply_affixes(mod: Mod, sources: list[dict]) -> None:
+    if not sources:
+        return
+    # When two affixes feed one line, describe it by the stronger one.
+    best = max(sources, key=lambda a: affix_level(a) or 0)
+    mod.affix = best.get("name") or ""
+    mod.tier = str(best.get("tier") or "")
+    mod.level = affix_level(best)
+
+
 def _attach_trade_hashes(mods: list[Mod], hashes: list, affixes: list) -> None:
     """Attach stat ids and affix tier info to the mod lines of one kind.
 
@@ -295,13 +333,5 @@ def _attach_trade_hashes(mods: list[Mod], hashes: list, affixes: list) -> None:
         if isinstance(entry[0], str):
             mod.stat_id = entry[0]
         idxs = entry[1] if len(entry) > 1 and isinstance(entry[1], list) else []
-        sources = [affixes[j] for j in idxs if isinstance(j, int) and 0 <= j < len(affixes)
-                   and isinstance(affixes[j], dict)]
-        if not sources:
-            continue
-        # When two affixes feed one line, describe it by the stronger one.
-        best = max(sources, key=lambda a: a.get("level") or 0)
-        mod.affix = best.get("name") or ""
-        mod.tier = str(best.get("tier") or "")
-        lvl = best.get("level")
-        mod.level = int(lvl) if isinstance(lvl, (int, float)) else None
+        _apply_affixes(mod, [affixes[j] for j in idxs if isinstance(j, int) and 0 <= j < len(affixes)
+                             and isinstance(affixes[j], dict)])
