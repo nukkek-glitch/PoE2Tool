@@ -71,12 +71,24 @@ class Item:
     x: int | None = None
     y: int | None = None
     indexed: str = ""        # when the listing was indexed
+    price_amount: float | None = None   # your listing's price
+    price_currency: str = ""
+    price_ex: float | None = None       # ... in exalted, at the last check
+    listed_since: float | None = None   # first time the tool saw this listing (epoch seconds)
+    first_price: dict | None = None     # {"amount", "currency", "ex"} when first seen
 
     @property
     def key(self) -> str:
         if self.item_id:
             return self.item_id
         return hashlib.sha1(self.raw.encode("utf-8")).hexdigest()[:16]
+
+    def signature(self) -> tuple:
+        """What identifies the same physical item whether copied with Ctrl+C or read from
+        the trade site (which share no id)."""
+        mods = sorted(" ".join(m.text.lower().split()) for m in self.mods
+                      if m.kind in ("explicit", "fractured", "desecrated", "crafted"))
+        return (self.rarity, self.name, self.type_line, self.ilvl, self.stack_size, tuple(mods))
 
     @property
     def display_name(self) -> str:
@@ -266,6 +278,8 @@ def from_trade_json(data: dict, listing: dict | None = None) -> Item:
         price = listing.get("price") or {}
         if price.get("amount") is not None:
             item.note = f"{price.get('type', '~price')} {price.get('amount')} {price.get('currency', '')}".strip()
+            item.price_amount = float(price["amount"])
+            item.price_currency = price.get("currency") or ""
     item.raw = f"{data.get('id', '')}|{item.name}|{item.type_line}|{'|'.join(m.text for m in item.mods)}"
     return item
 

@@ -75,6 +75,16 @@ class Config:
     # Re-price items automatically once their price is this old (0 = only on request).
     reprice_after_hours: float = 12.0
 
+    # Your shop: listed tabs that aren't dump tabs (e.g. the Merchant tab), shown on
+    # the Shop page, with a sales log. [] = every listed tab not in listed_stash_names.
+    shop_stash_names: list = field(default_factory=list)
+    # Shop warnings: a listing older than this many days turns yellow, and gets
+    # redder up to 3x as old. A price this many times the market estimate is flagged.
+    stale_listing_days: float = 3.0
+    overpriced_ratio: float = 1.5
+    # Beep on Windows when a shop item disappears (probably sold).
+    sale_sound: bool = True
+
     web_host: str = "127.0.0.1"
     web_port: int = 8765
     cache_dir: str = ".cache"
@@ -101,7 +111,7 @@ def load_config(path: str | Path | None) -> Config:
         current = getattr(cfg, key)
         if isinstance(current, float) and isinstance(value, int):
             value = float(value)
-        if key in ("ignored_stats", "listed_stash_names"):
+        if key in ("ignored_stats", "listed_stash_names", "shop_stash_names"):
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise ValueError(f"Config key {key!r} should be a list of strings")
         elif type(value) is not type(current):

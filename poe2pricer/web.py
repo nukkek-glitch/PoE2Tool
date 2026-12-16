@@ -45,6 +45,8 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
                 self._json(app.settings())
             elif path == "/api/rates":
                 self._json(app.rates())
+            elif path == "/api/sales":
+                self._json(app.sales.snapshot())
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -72,6 +74,8 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
                 app.store.clear(source)
             elif action == "remove" and entry_id is not None:
                 app.store.remove(entry_id)
+            elif action == "sale-remove" and entry_id is not None:
+                app.sales.remove(entry_id)
             elif action == "recheck":
                 app.recheck(entry_id)
             elif action == "poll":

@@ -93,6 +93,19 @@
   .rates h3 { margin:16px 0 4px; font-size:14px; color:var(--maybe); font-weight:600; }
   .up { color:var(--sell); } .down { color:var(--check); } .low-vol { opacity:.55; }
 
+  /* shop */
+  .cell.SHOP { background:rgba(120,150,200,.12); border-color:#4d5f7a; }
+  .warnings { color:#ffb37a; font-size:12px; }
+  .suggest { margin-top:6px; padding-top:5px; border-top:1px dashed #3a3027; }
+  .suggest code { background:#0b0907; padding:1px 5px; border-radius:3px; color:#e8e0d4; }
+  .summary { display:flex; gap:22px; flex-wrap:wrap; margin:6px 0 10px; }
+  .summary div { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 14px; }
+  .summary b { display:block; font-size:18px; }
+  h2.section { font-size:15px; margin:22px 0 8px; color:var(--maybe); font-weight:600; }
+  #toast { position:fixed; right:18px; bottom:18px; z-index:70; display:flex; flex-direction:column; gap:8px; }
+  #toast div { background:#1d3322; border:1px solid var(--sell); color:var(--text); padding:10px 14px; border-radius:6px;
+               box-shadow:0 4px 18px rgba(0,0,0,.5); cursor:pointer; max-width:380px; }
+
   /* settings */
   #settings { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:flex-start; justify-content:center; z-index:60; padding-top:60px; }
   #settings .box { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:16px 20px; width:520px; max-height:80vh; overflow:auto; }
@@ -115,13 +128,14 @@
     <span id="limit"></span>
   </div>
   <div class="row">
-    <button id="viewGrid">Stash</button><button id="viewList">List</button><button id="viewRates">Rates</button>
+    <button id="viewGrid">Stash</button><button id="viewList">List</button><button id="viewShop">Shop</button><button id="viewRates">Rates</button>
     <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
     <span class="spacer"></span>
     <span id="poller"></span>
     <button id="pollBtn" style="display:none" title="costs one trade search; at most once a minute">Check dump tab now</button>
     <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
     <button id="clear">Clear</button>
+    <button id="alertsBtn" title="sound and desktop notification when a shop item sells">🔔 Alerts off</button>
     <button id="settingsBtn">Settings</button>
   </div>
 </header>
@@ -130,6 +144,7 @@
   <div id="detail"></div>
 </main>
 <div id="tip"></div>
+<div id="toast"></div>
 <div id="settings"><div class="box" id="settingsBox"></div></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -141,7 +156,7 @@ const CLIP = "__copied_items__";
 
 let data = { items: [], status: {} }, lastJson = "", byId = new Map();
 let view = localStorage.getItem("view") || "grid";
-let ratesData = null, ratesFilter = "";
+let ratesData = null, ratesFilter = "", salesData = null;
 let tab = localStorage.getItem("tab");
 let selected = null, hovered = null;
 
@@ -173,6 +188,42 @@ function badge(ex) {
   if (ex == null) return "";
   const d = data.status.divine_ex;
   return d && ex >= d ? `${(ex / d).toFixed(1)}d` : `${ex >= 10 ? Math.round(ex) : ex.toFixed(1)}`;
+}
+
+/* ---------- shop ---------- */
+function daysListed(e) { return e.listed_since ? (Date.now() / 1000 - e.listed_since) / 86400 : null; }
+function shopWarn(e) {
+  // Severity 0..1 from listing age and from asking price vs market estimate.
+  if (e.source !== "shop") return null;
+  const s = data.status, w = { sev: 0, why: [] };
+  const days = daysListed(e), st = s.stale_listing_days || 3;
+  if (days != null && days >= st) {
+    w.sev = Math.max(w.sev, Math.min(1, 0.3 + 0.7 * (days - st) / (2 * st)));
+    w.why.push(`on sale for ${days.toFixed(1)} days`);
+  }
+  const m = e.result && e.result.status === "ok" ? e.result.value_ex : null, r0 = s.overpriced_ratio || 1.5;
+  if (m && e.price_ex && e.price_ex / m >= r0) {
+    const ratio = e.price_ex / m;
+    w.sev = Math.max(w.sev, Math.min(1, 0.3 + 0.7 * (ratio - r0) / r0));
+    w.why.push(`priced ${ratio.toFixed(1)}× the market estimate`);
+  }
+  return w;
+}
+function warnStyle(w) {
+  if (!w || !w.sev) return "";
+  const hue = Math.round(50 - 50 * w.sev);  // yellow -> red
+  return `background:hsla(${hue},85%,45%,${(0.18 + 0.32 * w.sev).toFixed(2)});border-color:hsl(${hue},85%,55%);`;
+}
+function priceText(amount, cur) { return amount == null ? "–" : `${amount} ${esc(cur || "")}`; }
+function shopHTML(e) {
+  const w = shopWarn(e), d = daysListed(e), m = e.result && e.result.status === "ok" ? e.result.value_ex : null;
+  let h = `<div class="sub">Your price: <b>${priceText(e.price_amount, e.price_currency)}</b>${e.price_ex != null ? ` ≈ ${fmt(e.price_ex)} ex` : ""}
+    ${m ? ` · market ≈ ${fmt(m)} ex` : ""}${d != null ? ` · on sale ${d.toFixed(1)} days` : ""}</div>`;
+  const f = e.first_price;
+  if (f && f.amount != null && (f.amount !== e.price_amount || f.currency !== e.price_currency))
+    h += `<div class="sub">first listed at ${priceText(f.amount, f.currency)}</div>`;
+  if (w && w.why.length) h += `<div class="warnings">⚠ ${w.why.join(" · ")}</div>`;
+  return h;
 }
 
 /* ---------- tooltip ---------- */
@@ -222,6 +273,9 @@ function priceHTML(e) {
     h += `<table class="comps">${r.comparables.slice(0, 8).map(c =>
       `<tr><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
   }
+  if (e.source === "shop") h += shopHTML(e);
+  if (e.suggested) h += `<div class="suggest sub">Suggested listing: <b>${esc(e.suggested.amount)} ${esc(e.suggested.currency)}</b>
+    · note <code>${esc(e.suggested.note)}</code></div>`;
   const notes = (r.notes || []).filter(n => !n.startsWith("left out ("));  // shown on the mod lines instead
   if (notes.length) h += `<ul class="notes">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
   return h;
@@ -245,9 +299,17 @@ function renderDetail() {
   const r = e.result;
   $("detail").innerHTML = tooltipHTML(e) + `<div class="actions">
     ${r && r.trade_url ? `<a href="${esc(r.trade_url)}" target="_blank" rel="noopener"><button>Open trade search ↗</button></a>` : ""}
+    ${e.suggested ? `<button onclick="copyNote(${e.id})" title="copies the note, e.g. for a public stash tab">Copy price note</button>` : ""}
     <button onclick="post('/api/recheck/${e.id}')">Recheck</button>
     <button onclick="post('/api/remove/${e.id}'); selected=null">Remove</button>
     <button onclick="selected=null; render()">Close</button></div>`;
+}
+
+async function copyNote(id) {
+  const e = byId.get(id);
+  if (!e || !e.suggested) return;
+  try { await navigator.clipboard.writeText(e.suggested.note); flash(`copied: ${e.suggested.note}`); }
+  catch (err) { prompt("Copy this note:", e.suggested.note); }
 }
 
 /* ---------- views ---------- */
@@ -256,6 +318,11 @@ function visible(items) {
   return items.filter(e => !(hide && verdictOf(e) === "VENDOR" && !isPending(e)));
 }
 function cellHTML(e, style) {
+  if (e.source === "shop") {
+    const inner = e.icon ? `<img src="${esc(e.icon)}" alt="">` : `<div class="noicon">${esc(e.item_name || e.type_line)}</div>`;
+    const b = e.price_ex != null ? `<span class="badge">${badge(e.price_ex)}</span>` : "";
+    return `<div class="cell SHOP${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style};${warnStyle(shopWarn(e))}">${inner}${b}</div>`;
+  }
   const v = isPending(e) && !e.result ? "pending" : verdictOf(e);
   const pend = isPending(e) ? " pending" : "";
   const inner = e.icon ? `<img src="${esc(e.icon)}" alt="">`
@@ -263,22 +330,25 @@ function cellHTML(e, style) {
   const b = e.result && e.result.value_ex != null && v !== "VENDOR" ? `<span class="badge">${badge(e.result.value_ex)}</span>` : "";
   return `<div class="cell ${v}${pend}${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style}">${inner}${b}</div>`;
 }
+function tabOf(e) { return e.source === "clipboard" ? CLIP : (e.stash || "?"); }
 function renderGrid(items) {
   const tabs = new Map();
+  const shopTabs = new Set();
   for (const e of data.items) {
-    const t = e.source === "listed" ? (e.stash || "?") : CLIP;
+    const t = tabOf(e);
     tabs.set(t, (tabs.get(t) || 0) + 1);
+    if (e.source === "shop") shopTabs.add(t);
   }
   if (!tabs.size) return emptyHTML();
   if (!tabs.has(tab)) tab = [...tabs.keys()].sort((a, b) => (a === CLIP) - (b === CLIP))[0];
   let h = `<div class="tabs">${[...tabs].map(([t, n]) =>
-    `<button class="${t === tab ? "on" : ""}" data-tab="${esc(t)}">${t === CLIP ? "Copied items" : esc(t)}<span class="count">${n}</span></button>`).join("")}</div>`;
-  const inTab = items.filter(e => (e.source === "listed" ? (e.stash || "?") : CLIP) === tab);
+    `<button class="${t === tab ? "on" : ""}" data-tab="${esc(t)}">${t === CLIP ? "Copied items" : esc(t)}${shopTabs.has(t) ? " (shop)" : ""}<span class="count">${n}</span></button>`).join("")}</div>`;
+  const inTab = items.filter(e => tabOf(e) === tab);
   if (tab === CLIP || inTab.some(e => e.x == null)) {
     const sorted = [...inTab].sort((a, b) => b.id - a.id);
     return h + `<div class="flow">${sorted.map(e => cellHTML(e, "")).join("")}</div>`;
   }
-  const allInTab = data.items.filter(e => e.source === "listed" && (e.stash || "?") === tab);
+  const allInTab = data.items.filter(e => e.source !== "clipboard" && tabOf(e) === tab);
   const size = allInTab.some(e => e.x + e.w > 12 || e.y + e.h > 12) ? 24 : 12;
   // Fit the whole tab on screen: below the tab buttons, within the content column.
   const top = $("content").getBoundingClientRect().top + window.scrollY + 52;
@@ -298,14 +368,124 @@ function renderList(items) {
   return `<table><thead><tr><th></th><th>Verdict</th><th>Item</th><th class="num">Value</th><th>Confidence</th><th>Listings</th><th>Where</th></tr></thead><tbody>
     ${sorted.map(e => {
       const r = e.result, v = verdictOf(e);
-      return `<tr class="row ${v}" data-id="${e.id}">
+      return `<tr class="row ${e.source === "shop" ? "" : v}" data-id="${e.id}" style="${warnStyle(shopWarn(e))}">
         <td class="icon">${e.icon ? `<img src="${esc(e.icon)}" alt="">` : ""}</td>
         <td><span class="verdict v-${r ? v : "pending"}">${r ? v : (e.state === "pricing" ? "pricing…" : "queued")}</span></td>
         <td style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.name)}</td>
         <td class="num">${r ? money(r.value_ex) : "–"}</td><td>${r ? esc(r.confidence || "–") : ""}</td>
-        <td>${r ? r.listings : ""}</td><td class="stat">${e.source === "listed" ? esc(e.stash) : "copied"}</td></tr>`;
+        <td>${r ? r.listings : ""}</td><td class="stat">${e.source === "clipboard" ? "copied" : esc(e.stash) + (e.source === "shop" ? " (shop)" : "")}</td></tr>`;
     }).join("")}</tbody></table>`;
 }
+function renderShop() {
+  const shop = data.items.filter(e => e.source === "shop");
+  shop.sort((a, b) => ((shopWarn(b) || {}).sev || 0) - ((shopWarn(a) || {}).sev || 0) || (b.price_ex || 0) - (a.price_ex || 0));
+  let h = `<h2 class="section" style="margin-top:0">On sale (${shop.length})</h2>`;
+  if (!shop.length) h += `<div class="empty">No shop listings seen. The shop is every listed tab that isn't a dump tab
+    (or the tabs in <code>shop_stash_names</code>). It's read at each dump tab check.</div>`;
+  else h += `<table><thead><tr><th></th><th>Item</th><th class="num">Your price</th><th class="num">≈ ex</th><th class="num">Market</th>
+      <th class="num">Price / market</th><th class="num">On sale</th><th>Warnings</th></tr></thead><tbody>
+      ${shop.map(e => {
+        const w = shopWarn(e), m = e.result && e.result.status === "ok" ? e.result.value_ex : null, d = daysListed(e);
+        const f = e.first_price, changed = f && f.amount != null && (f.amount !== e.price_amount || f.currency !== e.price_currency);
+        return `<tr class="row" data-id="${e.id}" style="${warnStyle(w)}">
+          <td class="icon">${e.icon ? `<img src="${esc(e.icon)}" alt="">` : ""}</td>
+          <td style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.name)}</td>
+          <td class="num">${priceText(e.price_amount, e.price_currency)}${changed ? `<div class="stat">was ${priceText(f.amount, f.currency)}</div>` : ""}</td>
+          <td class="num">${fmt(e.price_ex)}</td>
+          <td class="num">${m ? fmt(m) : (e.result ? "–" : "pricing…")}${e.result && e.result.confidence ? `<div class="stat">${esc(e.result.confidence)}</div>` : ""}</td>
+          <td class="num">${m && e.price_ex ? (e.price_ex / m).toFixed(1) + "×" : ""}</td>
+          <td class="num">${d != null ? d.toFixed(1) + " d" : ""}</td>
+          <td class="warnings">${w && w.why.length ? esc(w.why.join(" · ")) : ""}</td></tr>`;
+      }).join("")}</tbody></table>`;
+  h += `<div id="salesBox">${salesHTML()}</div>`;
+  if (!salesData) loadSales();
+  return h;
+}
+function salesHTML() {
+  if (!salesData) return `<h2 class="section">Sales</h2><div class="empty">Loading…</div>`;
+  const s = salesData.summary, d = data.status.divine_ex;
+  const div = ex => d && ex >= d ? ` (${(ex / d).toFixed(2)} div)` : "";
+  let h = `<h2 class="section">Sales</h2>
+    <div class="stat">A shop item that disappears from your listings is logged here as sold. The trade site can't tell a sale
+      from taking the item out into a private tab, so use "not sold" for those.</div>
+    <div class="summary"><div>sales<b>${s.count}</b></div><div>earned<b>${fmt(s.earned_ex)} ex${div(s.earned_ex)}</b></div>
+      <div>last 7 days<b>${fmt(s.earned_7d_ex)} ex${div(s.earned_7d_ex)}</b></div>
+      <div>median time to sell<b>${s.median_days == null ? "–" : s.median_days.toFixed(1) + " days"}</b></div></div>`;
+  if (!salesData.sales.length) return h;
+  const when = t => t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  return h + `<table><thead><tr><th></th><th>Item</th><th>Listed</th><th>Sold (seen gone)</th><th class="num">On sale</th>
+      <th class="num">First price</th><th class="num">Sold for</th><th class="num">≈ ex</th><th class="num">Market then</th><th></th></tr></thead><tbody>
+    ${salesData.sales.map(x => `<tr>
+      <td class="icon">${x.icon ? `<img src="${esc(x.icon)}" alt="">` : ""}</td>
+      <td style="color:var(${RCOLOR[x.rarity] || "--r-normal"})">${esc(x.name)}</td>
+      <td class="stat">${when(x.listed_since)}</td><td class="stat">${when(x.gone_at)}</td>
+      <td class="num">${x.days_listed == null ? "" : x.days_listed.toFixed(1) + " d"}</td>
+      <td class="num">${priceText(x.first_price.amount, x.first_price.currency)}</td>
+      <td class="num">${priceText(x.final_price.amount, x.final_price.currency)}</td>
+      <td class="num">${fmt(x.final_price.ex)}</td><td class="num">${fmt(x.market_ex)}</td>
+      <td><button onclick="notSold(${x.id})" title="remove from the sales log">not sold</button></td></tr>`).join("")}</tbody></table>`;
+}
+async function loadSales() {
+  try { salesData = await (await fetch("/api/sales")).json(); } catch (err) { return; }
+  const box = $("salesBox");
+  if (box) box.innerHTML = salesHTML();
+}
+async function notSold(id) {
+  if (!confirm("Remove this entry from the sales log?")) return;
+  await fetch(`/api/sale-remove/${id}`, { method: "POST" });
+  await loadSales();
+}
+
+/* ---------- sale alerts ---------- */
+let alertsOn = localStorage.getItem("alerts") === "on", audioCtx = null;
+let salesSeq = localStorage.getItem("salesSeq") == null ? null : +localStorage.getItem("salesSeq");
+function updateAlertsBtn() { $("alertsBtn").textContent = alertsOn ? "🔔 Alerts on" : "🔕 Alerts off"; $("alertsBtn").classList.toggle("on", alertsOn); }
+$("alertsBtn").onclick = async () => {
+  alertsOn = !alertsOn;
+  localStorage.setItem("alerts", alertsOn ? "on" : "off");
+  if (alertsOn) {
+    audioCtx = audioCtx || new AudioContext();  // created on a click, so browsers allow sound
+    if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission();
+    ping();
+  }
+  updateAlertsBtn();
+};
+function ping() {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    const t = audioCtx.currentTime;
+    for (const [i, f] of [[0, 880], [1, 1320]]) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.0001, t + i * 0.18); g.gain.exponentialRampToValueAtTime(0.25, t + i * 0.18 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.25);
+      o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.3);
+    }
+  } catch (err) { /* no audio */ }
+}
+function flash(text, ms = 4000) {
+  const d = document.createElement("div");
+  d.textContent = text; d.onclick = () => d.remove();
+  $("toast").appendChild(d);
+  if (ms) setTimeout(() => d.remove(), ms);
+}
+function checkSales(s) {
+  if (s.sales_seq == null) return;
+  if (salesSeq != null && s.sales_seq > salesSeq && s.last_sale) {
+    const x = s.last_sale, p = x.final_price || {};
+    const text = `Sold? ${x.name} for ${p.amount} ${p.currency}${x.days_listed != null ? ` after ${x.days_listed.toFixed(1)} days` : ""}`;
+    flash(text, 0);
+    if (alertsOn) {
+      ping();
+      if ("Notification" in window && Notification.permission === "granted") new Notification("poe2pricer", { body: text });
+    }
+    salesData = null;
+    if (view === "shop") render();
+  }
+  if (s.sales_seq !== salesSeq) { salesSeq = s.sales_seq; localStorage.setItem("salesSeq", String(salesSeq)); }
+}
+updateAlertsBtn();
+
 function renderRates() {
   if (!ratesData) { loadRates(); return `<div class="empty">Loading exchange rates from poe.ninja… (first load takes a few seconds)</div>`; }
   return `<div class="rates"><div class="rates-bar">
@@ -395,9 +575,10 @@ function emptyHTML() {
 }
 function render() {
   const items = visible(data.items);
-  $("content").innerHTML = view === "grid" ? renderGrid(items) : view === "list" ? renderList(items) : renderRates();
+  $("content").innerHTML = view === "grid" ? renderGrid(items) : view === "list" ? renderList(items)
+    : view === "shop" ? renderShop() : renderRates();
   $("viewGrid").classList.toggle("on", view === "grid"); $("viewList").classList.toggle("on", view === "list");
-  $("viewRates").classList.toggle("on", view === "rates");
+  $("viewRates").classList.toggle("on", view === "rates"); $("viewShop").classList.toggle("on", view === "shop");
   $("detail").style.display = view === "rates" ? "none" : "";
   if (view === "rates") wireRates(); else renderDetail();
 }
@@ -425,6 +606,7 @@ async function post(url) { await fetch(url, { method: "POST" }); refresh(true); 
 $("viewGrid").onclick = () => { view = "grid"; localStorage.setItem("view", view); render(); };
 $("viewList").onclick = () => { view = "list"; localStorage.setItem("view", view); render(); };
 $("viewRates").onclick = () => { view = "rates"; localStorage.setItem("view", view); render(); };
+$("viewShop").onclick = () => { view = "shop"; salesData = null; localStorage.setItem("view", view); render(); };
 $("settingsBtn").onclick = openSettings;
 $("hideVendor").onchange = render;
 $("recheckAll").onclick = () => confirm("Price every item again? This uses trade searches (GGG allows ~600 per 6 hours).") && post("/api/recheck");
@@ -452,6 +634,7 @@ async function refresh(force) {
     $("limit").textContent = s.rate_limit || "";
     $("poller").textContent = s.poller || "";
     $("pollBtn").style.display = s.polling ? "" : "none";
+    checkSales(s);
     if (text === lastJson && !force) return;   // nothing changed: don't disturb hover/scroll
     lastJson = text;
     data = parsed;

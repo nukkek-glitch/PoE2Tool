@@ -301,3 +301,17 @@ def test_diagnose_sample_description(api, cfg, capsys, tmp_path):
     assert "explicitMods are dict" in out and "P4/lvl 44: +87 to maximum Life" in out
     assert "low-tier filtering is active" in out
     assert (tmp_path / "cache" / "trade-sample.json").exists()
+
+
+def test_suggested_listing_price():
+    from poe2pricer.pricing import PriceResult, suggest_listing
+    # Cheapest comparable 11, estimate 13.4: list at the cheapest, rounded down.
+    s = suggest_listing(PriceResult(status="ok", method="stats", value_ex=13.4, low_ex=11.6), 190)
+    assert (s["amount"], s["currency"], s["note"]) == (11, "exalted", "~price 11 exalted")
+    # A suspiciously cheap lowest listing doesn't drag it below 85 % of the estimate.
+    s = suggest_listing(PriceResult(status="ok", method="stats", value_ex=100, low_ex=20), 190)
+    assert s["amount"] == 85
+    # From one divine up: divine with one decimal.
+    s = suggest_listing(PriceResult(status="ok", method="stats", value_ex=400, low_ex=380), 190)
+    assert (s["amount"], s["currency"], s["note"]) == (2.0, "divine", "~price 2 divine")
+    assert suggest_listing(PriceResult(status="no_data"), 190) is None

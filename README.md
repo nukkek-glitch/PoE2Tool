@@ -97,7 +97,37 @@ A browser tab opens at http://127.0.0.1:8765.
   dump tabs (ticked from the tabs your listings are actually in). It saves to
   `config.toml` and applies immediately. Everything else stays in
   `config.toml`.
-- **Copied items** holds what came in via Ctrl+C.
+- **Copied items** holds what came in via Ctrl+C. When the same item turns up
+  in a listed tab, the copy is dropped.
+- **Suggested listing price.** Every priced item shows a price that should
+  sell: the cheapest comparable listing, but never below 85 % of the estimate,
+  rounded down to whole exalted (or divine with one decimal from 1 divine up).
+  Pin an item and **Copy price note** puts e.g. `~price 12 exalted` on the
+  clipboard, for a public stash tab.
+
+### Your shop (e.g. the Merchant in your hideout)
+
+Listed tabs that aren't dump tabs count as your shop (or set
+`shop_stash_names`). The **Shop** page shows each item with your price, the
+market estimate, the ratio between them and how long it has been on sale:
+
+- **Colour warnings.** A listing turns yellow after `stale_listing_days`
+  (default 3) and gets redder up to three times that age. A price at
+  `overpriced_ratio` (default 1.5) times the market estimate or more is coloured
+  the same way, redder the further above. The stash grid uses the same colours.
+- **"On sale for" counts from when the tool first saw the listing,** so items
+  listed before you started the tool look younger than they are.
+- **Sales log.** When a shop item disappears from your listings, it's logged
+  with when it was listed, how long it was on sale, the price it was first
+  listed at, the last price (what it sold for), and the market estimate. A
+  summary shows the total earned, the last 7 days and the median time to sell.
+  You get a line in the console, a Windows beep (`sale_sound`), a pop-up on the
+  page, and with **🔔 Alerts on** a sound and desktop notification too.
+- **"Sold" is a guess.** The trade site doesn't say why a listing vanished. If
+  the item moved to another listed tab, the tool notices. If you took it out
+  into a private tab, it looks exactly like a sale: use **not sold** on the
+  Shop page. Detection lags by the check interval plus the trade site's
+  indexing delay (a few minutes).
 
 Results are saved in `.cache/items.json` next to the exe, so you can close the
 tool and come back later. **Recheck** (one item, or all) prices again. Prices
@@ -133,12 +163,16 @@ Things to know:
 - **The trade site returns at most 100 of an account's listings.** If you
   have more than that listed across all tabs, the page header says so, and
   some dump items may not be seen.
-- **Each check costs one search, plus one request per 10 new items.** Mashing
-  **Check dump tab now** does nothing extra: it runs at most once a minute, and
-  items already priced aren't priced again (they're stored in
-  `.cache/items.json`; skipped items from other tabs in
-  `.cache/listed-state.json`). Only **Recheck** / **Recheck all** forces new
-  price searches.
+- **Every check re-reads all your listings:** items you moved in a tab get
+  their new position, items you vendored or took out disappear from the page.
+  That costs one search plus one fetch request per 10 listed items (fetches
+  have their own, looser rate limit). Nothing is removed while more than 100
+  items are listed, because then the tool can't see them all.
+- **Mashing Check dump tab now does nothing extra:** it runs at most once a
+  minute, and items already priced aren't priced again (they're stored in
+  `.cache/items.json`; first-seen times and prices of listings in
+  `.cache/listed-state.json`, sales in `.cache/sales.json`). Only **Recheck** /
+  **Recheck all** forces new price searches.
 
 ### Other commands
 

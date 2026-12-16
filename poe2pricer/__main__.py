@@ -21,6 +21,7 @@ from .config import Config, load_config, update_config_file
 from .item import Item, from_trade_json, parse_clipboard
 from .paths import app_dir, is_frozen, read_resource
 from .pricing import Pricer, robust_ratio
+from .sales import SalesLog
 from .sources.listed import ListedPoller
 from .store import Store
 from .tradeapi import TradeAPI, TradeAPIError, user_agent
@@ -38,16 +39,29 @@ class App:
         self.pricer = Pricer(self.api, cfg)
         self.store = Store(Path(cfg.cache_dir) / "items.json")
         self.worker = Worker(self.pricer, self.store, quiet=quiet)
+        self.sales = SalesLog(Path(cfg.cache_dir) / "sales.json")
         self.poller: ListedPoller | None = None
 
     def start_poller(self) -> bool:
         if not self.cfg.account_name or self.cfg.listed_poll_minutes <= 0:
             return False
-        self.poller = ListedPoller(self.api, self.cfg, self.store, self.worker)
+        self.poller = ListedPoller(self.api, self.cfg, self.store, self.worker, self.sales, self._on_sale)
         self.poller.start()
         tabs = ", ".join(self.cfg.listed_stash_names) or "all tabs"
         print(f"Watching listings of {self.cfg.account_name} ({tabs}) every {self.cfg.listed_poll_minutes} min.")
         return True
+
+    def _on_sale(self, sale: dict) -> None:
+        price = sale.get("final_price") or {}
+        days = sale.get("days_listed")
+        print(f"\a  SOLD?  {sale['name']} for {price.get('amount')} {price.get('currency')}"
+              + (f" after {days:.1f} days" if days is not None else ""))
+        if self.cfg.sale_sound and sys.platform == "win32":
+            try:
+                import winsound
+                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+            except Exception:
+                pass
 
     def status(self) -> dict:
         return {
@@ -61,6 +75,10 @@ class App:
             "poller": self.poller.status if self.poller else "",
             "polling": bool(self.poller),
             "sell_threshold_ex": self.cfg.sell_threshold_ex,
+            "stale_listing_days": self.cfg.stale_listing_days,
+            "overpriced_ratio": self.cfg.overpriced_ratio,
+            "sales_seq": self.sales.seq,
+            "last_sale": self.sales.last(),
         }
 
     def recheck(self, entry_id: int | None) -> None:

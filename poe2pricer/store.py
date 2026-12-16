@@ -14,7 +14,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .item import Item, Mod
-from .pricing import PriceResult
+from .pricing import PriceResult, suggest_listing
+
+# Fields that come from the listing and may change while the item stays listed.
+LISTING_FIELDS = ("source", "stash_name", "x", "y", "w", "h", "indexed", "note", "icon",
+                  "price_amount", "price_currency", "price_ex", "listed_since", "first_price")
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +31,7 @@ class Entry:
     state: str = "queued"           # queued | pricing | done
     result: PriceResult | None = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self, divine_ex: float | None = None) -> dict:
         it = self.item
         return {
             "id": self.id,
@@ -51,6 +55,12 @@ class Entry:
             "w": it.w, "h": it.h, "x": it.x, "y": it.y,
             "stash": it.stash_name,
             "indexed": it.indexed,
+            "price_amount": it.price_amount,
+            "price_currency": it.price_currency,
+            "price_ex": it.price_ex,
+            "listed_since": it.listed_since,
+            "first_price": it.first_price,
+            "suggested": suggest_listing(self.result, divine_ex),
             "added": self.added,
             "state": self.state,
             "result": self.result.to_dict() if self.result else None,
@@ -118,6 +128,42 @@ class Store:
             self._save_locked()
             return entry
 
+    def upsert_listings(self, items: list[Item]) -> list[int]:
+        """Add listed items, or refresh position / tab / price of ones already here.
+        Saves once. Returns the ids of the new entries."""
+        new: list[int] = []
+        with self._lock:
+            for it in items:
+                eid = self._by_key.get(it.key)
+                if eid is not None:
+                    old = self._entries[eid].item
+                    for f in LISTING_FIELDS:
+                        setattr(old, f, getattr(it, f))
+                    continue
+                entry = Entry(id=self._next, item=it)
+                self._entries[entry.id] = entry
+                self._by_key[it.key] = entry.id
+                self._next += 1
+                new.append(entry.id)
+            self._save_locked()
+        return new
+
+    def entries(self, sources: tuple[str, ...]) -> list[Entry]:
+        with self._lock:
+            return [e for e in self._entries.values() if e.item.source in sources]
+
+    def remove_copies_of(self, items: list[Item]) -> int:
+        """Drop Ctrl+C copies of items that are now known from the trade site."""
+        sigs = {it.signature() for it in items}
+        with self._lock:
+            dupes = [i for i, e in self._entries.items()
+                     if e.item.source == "clipboard" and e.item.signature() in sigs]
+            for i in dupes:
+                self._by_key.pop(self._entries.pop(i).item.key, None)
+            if dupes:
+                self._save_locked()
+            return len(dupes)
+
     def get(self, entry_id: int) -> Entry | None:
         with self._lock:
             return self._entries.get(entry_id)
@@ -151,8 +197,11 @@ class Store:
             return n
 
     def clear(self, source: str | None = None) -> None:
+        """Remove items of one source, or (None) everything except your shop listings,
+        which the poller would bring back anyway."""
         with self._lock:
-            for eid in [i for i, e in self._entries.items() if source is None or e.item.source == source]:
+            for eid in [i for i, e in self._entries.items()
+                        if ((e.item.source == source) if source else e.item.source != "shop")]:
                 self._by_key.pop(self._entries.pop(eid).item.key, None)
             self._save_locked()
 
@@ -177,4 +226,4 @@ class Store:
 
     def snapshot(self) -> list[dict]:
         with self._lock:
-            return [e.to_dict() for e in self._entries.values()]
+            return [e.to_dict(self.divine_ex) for e in self._entries.values()]

@@ -75,4 +75,16 @@ listed_stash_names = []
 # (0 = only when you press Recheck).
 reprice_after_hours = 12.0
 
+# Your shop (e.g. the Merchant tab in your hideout): listed tabs that are not dump
+# tabs. They get their own Shop page: market price vs your price, how long each
+# item has been listed, and a log of items that disappeared (probably sold).
+# [] = every listed tab that isn't in listed_stash_names.
+shop_stash_names = []
+# Listings older than this turn yellow, getting redder up to 3x this age.
+stale_listing_days = 3.0
+# Your price this many times the market estimate (or more) is flagged as too high.
+overpriced_ratio = 1.5
+# Beep (Windows) when a shop item disappears.
+sale_sound = true
+
 web_port = 8765

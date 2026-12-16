@@ -10,10 +10,10 @@ from poe2pricer.worker import Worker
 from .test_item import RARE_RING
 
 
-def trade_result(item_id, tab, x=0, y=0, name="Rapture Loop"):
+def trade_result(item_id, tab, x=0, y=0, name="Rapture Loop", price=999, currency="divine"):
     return {"id": item_id,
             "listing": {"stash": {"name": tab, "x": x, "y": y}, "indexed": "2026-12-15T10:00:00Z",
-                        "price": {"type": "~price", "amount": 999, "currency": "divine"},
+                        "price": {"type": "~price", "amount": price, "currency": currency},
                         "account": {"name": "Me#0001"}},
             "item": {"id": item_id, "frameType": 2, "name": name, "typeLine": "Sapphire Ring",
                      "baseType": "Sapphire Ring", "icon": "https://web.poecdn.com/x.png", "w": 1, "h": 1,
@@ -54,9 +54,11 @@ class PollAPI:
         self.data = {}
         self.fetched = []
 
+    total = None
+
     def search(self, body):
         assert body["query"]["filters"]["trade_filters"]["filters"]["account"]["input"] == "Me#0001"
-        return {"id": "acct", "result": list(self.listing_ids), "total": len(self.listing_ids)}
+        return {"id": "acct", "result": list(self.listing_ids), "total": self.total or len(self.listing_ids)}
 
     def fetch(self, ids, sid):
         self.fetched.extend(ids)
@@ -67,6 +69,9 @@ class NullPricer:
     def cached_rate(self, cur):
         return None
 
+    def rate(self, cur):
+        return {"exalted": 1.0}.get(cur)
+
 
 def make_poller(cfg, tmp_path):
     cfg.listed_stash_names = ["Dump"]
@@ -76,28 +81,75 @@ def make_poller(cfg, tmp_path):
     return api, store, worker, ListedPoller(api, cfg, store, worker)
 
 
-def test_poller_adds_new_skips_other_tabs_and_drops_gone(cfg, tmp_path):
+def test_poller_reads_dump_and_shop_and_drops_gone(cfg, tmp_path):
     api, store, worker, poller = make_poller(cfg, tmp_path)
     api.data = {"a": trade_result("a", "Dump", 3, 4), "b": trade_result("b", "Sales"),
                 "c": trade_result("c", "Dump", name="Second")}
     api.listing_ids = ["a", "b"]
     poller.poll_once()
-    items = store.snapshot()
-    assert [(i["key"], i["stash"], i["x"], i["y"], i["icon"]) for i in items] == [
-        ("a", "Dump", 3, 4, "https://web.poecdn.com/x.png")]
-    assert items[0]["properties"] == ["Spirit: 143"] and items[0]["requirements"] == "Level: 52"
-    assert worker.pending == 1
+    items = {i["key"]: i for i in store.snapshot()}
+    assert (items["a"]["source"], items["a"]["stash"], items["a"]["x"], items["a"]["y"]) == ("listed", "Dump", 3, 4)
+    assert items["a"]["properties"] == ["Spirit: 143"] and items["a"]["requirements"] == "Level: 52"
+    assert items["b"]["source"] == "shop"  # another listed tab = your shop
+    assert worker.pending == 2
 
     api.fetched.clear()
+    api.data["a"] = trade_result("a", "Dump", 7, 1)  # moved inside the tab in game
     api.listing_ids = ["a", "b", "c"]
     poller.poll_once()
-    assert api.fetched == ["c"]  # "a" already known, "b" remembered as another tab
-    assert {i["key"] for i in store.snapshot()} == {"a", "c"}
+    assert sorted(api.fetched) == ["a", "b", "c"]  # every check re-reads everything
+    items = {i["key"]: i for i in store.snapshot()}
+    assert set(items) == {"a", "b", "c"} and (items["a"]["x"], items["a"]["y"]) == (7, 1)
 
-    api.listing_ids = ["c"]  # "a" was sold or moved
+    api.listing_ids = ["b", "c"]  # "a" was vendored
     poller.poll_once()
-    assert {i["key"] for i in store.snapshot()} == {"c"}
+    assert {i["key"] for i in store.snapshot()} == {"b", "c"}
     assert "1 gone" in poller.status
+
+
+def test_only_some_listings_visible_removes_nothing(cfg, tmp_path):
+    api, store, worker, poller = make_poller(cfg, tmp_path)
+    api.data = {"a": trade_result("a", "Dump"), "b": trade_result("b", "Dump")}
+    api.listing_ids = ["a", "b"]
+    poller.poll_once()
+    api.listing_ids = ["b"]
+    api.total = 150  # more listings than one search returns
+    poller.poll_once()
+    assert {i["key"] for i in store.snapshot()} == {"a", "b"}
+
+
+def test_shop_sale_is_logged_with_prices_and_age(cfg, tmp_path):
+    from poe2pricer.sales import SalesLog
+    api, store, worker, _ = make_poller(cfg, tmp_path)
+    sales, pings = SalesLog(tmp_path / "sales.json"), []
+    poller = ListedPoller(api, cfg, store, worker, sales, pings.append)
+    api.data = {"s": trade_result("s", "Merchant", price=20, currency="exalted"),
+                "m": trade_result("m", "Merchant", name="Mover", price=5, currency="exalted")}
+    api.listing_ids = ["s", "m"]
+    poller.poll_once()
+    api.data["s"] = trade_result("s", "Merchant", price=15, currency="exalted")  # price lowered
+    poller.poll_once()
+    api.data["m"] = trade_result("m", "Dump", name="Mover", price=5, currency="exalted")
+    api.listing_ids = ["m"]  # "s" sold; "m" moved to the dump tab - not a sale
+    poller.poll_once()
+    assert len(pings) == 1 and sales.seq == 1
+    sale = sales.snapshot()["sales"][0]
+    assert sale["key"] == "s"
+    assert sale["first_price"]["amount"] == 20 and sale["final_price"]["amount"] == 15
+    assert sale["final_price"]["ex"] == 15 and sale["days_listed"] > 0
+    assert {i["key"]: i["source"] for i in store.snapshot()} == {"m": "listed"}
+    assert SalesLog(tmp_path / "sales.json").snapshot()["summary"]["earned_ex"] == 15  # persisted
+
+
+def test_copied_item_replaced_by_its_listing(cfg, tmp_path):
+    api, store, worker, poller = make_poller(cfg, tmp_path)
+    copied = parse_clipboard("Item Class: Rings\nRarity: Rare\nRapture Loop\nSapphire Ring\n--------\n"
+                             "Item Level: 80\n--------\n+87 to maximum Life\n")
+    store.add(copied)
+    api.data = {"a": trade_result("a", "Dump")}
+    api.listing_ids = ["a"]
+    poller.poll_once()
+    assert [i["source"] for i in store.snapshot()] == ["listed"]
 
 
 def test_poller_requeues_stale_prices(cfg, tmp_path):
@@ -147,18 +199,21 @@ def test_poller_asks_for_unpriced_listings_and_falls_back_on_400(cfg, tmp_path):
     assert sale == [True, False, False]  # rejected once, then not tried again
 
 
-def test_tab_names_match_case_insensitively_and_survive_restart(cfg, tmp_path):
+def test_tab_names_match_case_insensitively_and_first_seen_survives_restart(cfg, tmp_path):
     api, store, worker, poller = make_poller(cfg, tmp_path)
     cfg.listed_stash_names = ["dump"]
-    api.data = {"a": trade_result("a", " Dump "), "b": trade_result("b", "Sales")}
-    api.listing_ids = ["a", "b"]
+    cfg.shop_stash_names = ["merchant"]
+    api.data = {"a": trade_result("a", " Dump "), "b": trade_result("b", "Sales"), "c": trade_result("c", "MERCHANT")}
+    api.listing_ids = ["a", "b", "c"]
     poller.poll_once()
-    assert [i["key"] for i in store.snapshot()] == ["a"]
+    assert {i["key"]: i["source"] for i in store.snapshot()} == {"a": "listed", "c": "shop"}
+    since = store.snapshot()[0]["listed_since"]
+    assert poller.tab_counts()[1] == {"Sales": 1}
 
-    api.fetched.clear()
-    again = ListedPoller(api, cfg, store, worker)  # restart: "b" is remembered as another tab
+    store.clear()  # also after Clear / restart the listing keeps its first-seen time
+    again = ListedPoller(api, cfg, store, worker)
     again.poll_once()
-    assert api.fetched == []
+    assert {i["key"]: i["listed_since"] for i in store.snapshot()}["a"] == since
 
 
 def test_manual_check_has_a_cooldown(cfg, tmp_path):

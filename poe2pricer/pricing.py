@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -88,6 +89,32 @@ def estimate(prices: list[float], instant: bool) -> tuple[float, float, int] | N
     ref = statistics.median(p[:10])
     kept = [x for x in p if x >= ref * 0.5] or p
     return statistics.median(kept[:5]), kept[0], len(p)
+
+
+def suggest_listing(r: "PriceResult | None", divine_ex: float | None) -> dict | None:
+    """A listing price that should sell: at the cheapest comparable, but not below 85 % of
+    the estimate (the cheapest can be a mistake). Rounded down to a price people type:
+    whole exalted, or divine with one decimal from 1 divine up.
+
+    Returns {"amount", "currency", "ex", "note"} or None if there's no estimate.
+    """
+    if r is None or r.status != "ok" or not r.value_ex:
+        return None
+    value = r.value_ex
+    target = value
+    if r.method not in ("poe.ninja", "exchange") and r.low_ex:
+        target = min(value, max(r.low_ex, 0.85 * value))
+    if divine_ex and target >= divine_ex:
+        amount, currency = max(1.0, math.floor(target / divine_ex * 10) / 10), "divine"
+        ex = amount * divine_ex
+    elif target >= 1:
+        amount, currency = float(math.floor(target)), "exalted"
+        ex = amount
+    else:
+        amount, currency = max(0.1, math.floor(target * 10) / 10), "exalted"
+        ex = amount
+    text = f"{amount:g}"
+    return {"amount": amount, "currency": currency, "ex": ex, "note": f"~price {text} {currency}"}
 
 
 def robust_ratio(ratios: list[float]) -> float:
