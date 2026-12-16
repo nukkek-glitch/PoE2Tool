@@ -49,8 +49,8 @@ class Entry:
             "corrupted": it.corrupted,
             "properties": it.properties,
             "requirements": it.requirements,
-            "mods": [{"text": m.text, "kind": m.kind, "tier": m.tier, "level": m.level, "roll": m.roll}
-                     for m in it.mods],
+            "mods": [{"text": m.text, "kind": m.kind, "tier": m.tier, "level": m.level, "roll": m.roll,
+                      "potential": m.potential, "best": m.best, "tiers": m.tiers} for m in it.mods],
             "rolls": it.roll_summary(),
             "note": it.note,
             "icon": it.icon,
@@ -179,6 +179,14 @@ class Store:
                     e.result = result
                 if state != "pricing":
                     self._save_locked()
+
+    def update_items(self, fn) -> int:
+        """Apply fn(item) -> bool to every stored item; save if any returned True."""
+        with self._lock:
+            changed = sum(bool(fn(e.item)) for e in self._entries.values())
+            if changed:
+                self._save_locked()
+        return changed
 
     def remove(self, entry_id: int) -> None:
         with self._lock:

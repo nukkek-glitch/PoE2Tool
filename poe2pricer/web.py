@@ -46,7 +46,7 @@ def make_server(host: str, port: int, app: "App") -> ThreadingHTTPServer:
             elif path == "/api/rates":
                 self._json(app.rates())
             elif path == "/api/sales":
-                self._json(app.sales.snapshot())
+                self._json(app.sales_snapshot())
             else:
                 self._send(404, b"not found", "text/plain")
 

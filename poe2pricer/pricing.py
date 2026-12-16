@@ -21,14 +21,16 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import statistics
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .item import Item, strip_markup
+from .item import Item, from_trade_json, strip_markup
 from .ninja import Ninja
 from .stats import StatCatalog, normalize, pseudo_totals
 from .tradeapi import TradeAPI, TradeAPIError
@@ -63,6 +65,8 @@ class PriceResult:
     range_low_ex: float | None = None
     range_high_ex: float | None = None
     culled: int = 0
+    # Median price of the (up to) five comparables most like the item.
+    closest_ex: float | None = None
     priced_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -75,6 +79,7 @@ class PriceResult:
 
 
 HIGH_CULL = 4.0        # asking more than this many times the typical price: not a comparable
+AGE_HALF_DAYS = 5.0    # a listing this many days old counts half as much as a fresh one
 FETCH_LISTINGS = 30    # listings looked at per search (3 fetch requests)
 
 
@@ -87,6 +92,7 @@ class Estimate:
     p75: float
     lo_cut: float       # prices outside [lo_cut, hi_cut] were culled
     hi_cut: float
+    n_eff: float = 0.0  # effective number of listings once weights are applied
 
     @property
     def spread(self) -> float:
@@ -102,7 +108,20 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[i] + (sorted_vals[j] - sorted_vals[i]) * (pos - i)
 
 
-def estimate(prices: list[float], instant: bool) -> Estimate | None:
+def weighted_median(pairs: list[tuple[float, float]]) -> float:
+    """Median of (value, weight) pairs sorted by value; equal weights give the plain median."""
+    total = sum(w for _, w in pairs)
+    acc = 0.0
+    for i, (x, w) in enumerate(pairs):
+        acc += w
+        if abs(acc - total / 2) < 1e-9 and i + 1 < len(pairs):
+            return (x + pairs[i + 1][0]) / 2
+        if acc > total / 2:
+            return x
+    return pairs[-1][0]
+
+
+def estimate(prices: list[float], instant: bool, weights: list[float] | None = None) -> Estimate | None:
     """Typical selling price from comparable asking prices (in exalted).
 
     1. Cull outliers around the lower median (with two prices: the cheaper one).
@@ -110,30 +129,37 @@ def estimate(prices: list[float], instant: bool) -> Estimate | None:
        ("~price 999 divine" dump tabs) and wishful thinking. From four listings
        up, also below 1/4 (instant buyout) or 1/2 (whisper): mistakes and bait;
        whisper listings get the stricter cut because the cheapest are often AFK.
-    2. The estimate is the median of the cheapest half of what's left, using at
-       least 3 listings: what you'd have to price at to sell in reasonable time.
-       Asking prices run above what items actually sell for, so the full median
-       would be too optimistic.
+    2. The estimate is the (weighted) median of the cheapest half of what's left,
+       using at least 3 listings: what you'd have to price at to sell in
+       reasonable time. Asking prices run above what items actually sell for, so
+       the full median would be too optimistic. Weights favour listings that are
+       most like the item and recently listed (see Pricer._search_and_estimate).
     """
-    p = sorted(x for x in prices if x and x > 0)
-    if not p:
+    w = weights or [1.0] * len(prices)
+    pairs = sorted((x, max(1e-6, wi)) for x, wi in zip(prices, w) if x and x > 0)
+    if not pairs:
         return None
+    p = [x for x, _ in pairs]
     n = len(p)
     ref = p[(n - 1) // 2]
     # With very few listings there's no telling which one is odd: only cull the extreme.
     hi_cut = ref * (HIGH_CULL if n >= 3 else 10 * HIGH_CULL / 4)
     lo_cut = ref * (0.25 if instant else 0.5) if n >= 4 else 0.0
-    kept = [x for x in p if lo_cut <= x <= hi_cut] or p
+    kept = [(x, wi) for x, wi in pairs if lo_cut <= x <= hi_cut] or pairs
     k = min(len(kept), max(3, math.ceil(len(kept) / 2)))
-    return Estimate(typical=statistics.median(kept[:k]), low=kept[0], count=len(kept),
-                    p25=_quantile(kept, 0.25), p75=_quantile(kept, 0.75), lo_cut=lo_cut, hi_cut=hi_cut)
+    values = [x for x, _ in kept]
+    ws = [wi for _, wi in kept]
+    return Estimate(typical=weighted_median(kept[:k]), low=values[0], count=len(kept),
+                    p25=_quantile(values, 0.25), p75=_quantile(values, 0.75), lo_cut=lo_cut, hi_cut=hi_cut,
+                    n_eff=sum(ws) ** 2 / sum(x * x for x in ws))
 
 
 def confidence_of(est: Estimate, min_listings: int) -> str:
     """More listings and a tighter price range = more confidence."""
-    if est.count >= 2 * min_listings and est.spread <= 2.5:
+    n = est.n_eff or est.count
+    if n >= 2 * min_listings and est.spread <= 2.5:
         return "high"
-    if est.count >= min_listings and est.spread <= 4:
+    if n >= min_listings - 0.5 and est.spread <= 4:
         return "medium"
     return "low"
 
@@ -164,6 +190,19 @@ def suggest_listing(r: "PriceResult | None", divine_ex: float | None) -> dict | 
     return {"amount": amount, "currency": currency, "ex": ex, "note": f"~price {text} {currency}"}
 
 
+def _best_number(best: str) -> float | None:
+    """'199' or '12 to 24' (best value text from the mod table) -> its average."""
+    vals = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", best or "")]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _parse_iso(iso: str) -> float | None:
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() if iso else None
+    except ValueError:
+        return None
+
+
 def fmt_ex(v: float) -> str:
     return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
 
@@ -177,9 +216,10 @@ def robust_ratio(ratios: list[float]) -> float:
 
 
 class Pricer:
-    def __init__(self, api: TradeAPI, cfg: Config, ninja: Ninja | None = None):
+    def __init__(self, api: TradeAPI, cfg: Config, ninja: Ninja | None = None, moddata=None):
         self.api = api
         self.cfg = cfg
+        self.moddata = moddata  # ModData (tiers and ranges from the game's mod table), optional
         if ninja is None and cfg.rate_source == "poe.ninja":
             ninja = Ninja(lambda: cfg.league, cfg.cache_dir)
         self.ninja = ninja
@@ -372,8 +412,14 @@ class Pricer:
         self._apply_verdict(item, result)
         return result
 
-    def _price(self, item: Item) -> PriceResult:
+    def annotate(self, item: Item) -> None:
+        """Resolve the base type and place every modifier in the game's tier table."""
         self.resolve_base(item)
+        if self.moddata:
+            self.moddata.annotate(item)
+
+    def _price(self, item: Item) -> PriceResult:
+        self.annotate(item)
         if not item.identified and item.rarity in ("Rare", "Magic"):
             return PriceResult(status="skipped", notes=["unidentified - identify it to price the mods"])
 
@@ -481,9 +527,11 @@ class Pricer:
         use_res = res > 0 and res_pseudo is not None
         use_life = life > 0 and life_pseudo is not None
         if use_res:
-            filters.append({"id": res_pseudo.id, "value": {"min": int(res * ratio)}, "_level": None})
+            filters.append({"id": res_pseudo.id, "value": {"min": int(res * ratio)}, "_level": None,
+                            "_value": res, "_scale": res, "_pseudo": "res"})
         if use_life:
-            filters.append({"id": life_pseudo.id, "value": {"min": int(life * ratio)}, "_level": None})
+            filters.append({"id": life_pseudo.id, "value": {"min": int(life * ratio)}, "_level": None,
+                            "_value": life, "_scale": life, "_pseudo": "life"})
 
         considered = 0
         for mod in item.mods_of("explicit", "fractured", "desecrated", "crafted"):
@@ -504,7 +552,9 @@ class Pricer:
             if match is None:
                 left_out[mod.text] = "no matching trade stat"
                 continue
-            f: dict[str, Any] = {"id": match.stat_id, "_level": mod.level, "_text": mod.text}
+            f: dict[str, Any] = {"id": match.stat_id, "_level": mod.level, "_text": mod.text,
+                                 "_potential": mod.potential, "_value": match.value,
+                                 "_scale": _best_number(mod.best) or (abs(match.value) if match.value else None)}
             if match.value is not None:
                 v = match.value * ratio if match.value > 0 else match.value / ratio
                 f["value"] = {"min": round(v, 2) if abs(v) < 10 else int(v)}
@@ -530,17 +580,20 @@ class Pricer:
             clean = [{k: v for k, v in f.items() if not k.startswith("_")} for f in active]
             q["stats"] = [{"type": "and", "filters": clean} if count_min is None else
                           {"type": "count", "value": {"min": count_min}, "filters": clean}]
-            res = self._search_and_estimate(item, q, method="stats")
+            res = self._search_and_estimate(item, q, method="stats", targets=active)
             searches += res.searches_used
             best = res
             # Only relax when nothing comparable exists: relaxed matches lack some of
             # this item's stats and would drag the estimate down.
             if res.listings > 0 or res.status == "error" or len(active) <= 1:
                 break
+            ranked = [f for f in active if f.get("_potential") is not None]
             leveled = [f for f in active if f.get("_level") is not None]
-            if leveled:
+            if ranked or leveled:
                 # Drop the weakest affix: it's the least likely to be what buyers pay for.
-                weakest = min(leveled, key=lambda f: f["_level"])
+                # "Weakest" = furthest from the best value possible here, else lowest tier.
+                weakest = (min(ranked, key=lambda f: f["_potential"]) if ranked
+                           else min(leveled, key=lambda f: f["_level"]))
                 active.remove(weakest)
                 dropped.append(weakest.get("_text", weakest["id"]))
             elif len(active) > 2:
@@ -568,7 +621,8 @@ class Pricer:
         return best
 
     # ---------------------------------------------------------------- search
-    def _search_and_estimate(self, item: Item, query: dict, method: str) -> PriceResult:
+    def _search_and_estimate(self, item: Item, query: dict, method: str,
+                             targets: list[dict] | None = None) -> PriceResult:
         body = {"query": query, "sort": {"price": "asc"}}
         cache_key = repr(body)
         hit = self._cache.get(cache_key)
@@ -595,7 +649,8 @@ class Pricer:
         self.learn_affix_levels([r.get("item") for r in fetched])
         own = self.cfg.account_name.strip().lower()
         currencies = self.currency_ids
-        prices, comparables, seen_accounts, odd = [], [], set(), 0
+        prices, weights, comparables, seen_accounts, odd = [], [], [], set(), 0
+        now = time.time()
         for r in fetched:
             listing = r.get("listing") or {}
             acct = (listing.get("account") or {}).get("name") or ""
@@ -613,11 +668,19 @@ class Pricer:
             p = self.listing_price_ex(listing)
             if p is None:
                 continue
+            sim = self.similarity(targets, r.get("item") or {}) if targets else 1.0
+            indexed = _parse_iso(listing.get("indexed") or "")
+            days = max(0.0, (now - indexed) / 86400) if indexed else None
+            # A listing that has sat for days at its price isn't selling at that price.
+            fresh = 1 / (1 + days / AGE_HALF_DAYS) if days is not None else 1.0
             prices.append(p)
+            weights.append(sim * fresh)
             comparables.append({"amount": price.get("amount"), "currency": price.get("currency"),
-                                "ex": round(p, 2), "account": acct, "indexed": listing.get("indexed", "")})
+                                "ex": round(p, 2), "account": acct, "indexed": listing.get("indexed", ""),
+                                "sim": round(sim, 2), "age_days": round(days, 1) if days is not None else None,
+                                "weight": round(sim * fresh, 2)})
         comparables.sort(key=lambda c: c["ex"])
-        est = estimate(prices, self.instant)
+        est = estimate(prices, self.instant, weights)
         if est is None:
             res = PriceResult(status="no_data", method=method, trade_url=url, total_matches=total,
                               searches_used=1, notes=["matches found but none had a usable price"])
@@ -635,6 +698,12 @@ class Pricer:
                               confidence=confidence_of(est, self.cfg.min_listings), trade_url=url,
                               searches_used=1, comparables=comparables,
                               range_low_ex=est.p25 * n, range_high_ex=est.p75 * n, culled=culled)
+            if targets:
+                # Only listings that are actually alike (sim >= 0.75) count as close matches.
+                close = sorted((c for c in comparables if "culled" not in c and c["sim"] >= 0.75),
+                               key=lambda c: -c["sim"])[:5]
+                if len(close) >= 2:
+                    res.closest_ex = statistics.median(c["ex"] for c in close) * n
             if culled:
                 res.notes.append(f"{culled} listing(s) left out as outliers")
             if est.spread > 4:
@@ -643,6 +712,45 @@ class Pricer:
             res.notes.append(f"{odd} listing(s) priced in non-currency items (e.g. waystones) ignored")
         self._cache[cache_key] = (time.time(), res)
         return res
+
+    def similarity(self, targets: list[dict], comp_json: dict) -> float:
+        """How much a comparable listing is like the item, 0..1.
+
+        Per searched stat: the difference between its value and ours, relative to
+        the best value that stat can have on this base (so 5 life and 5 % crit
+        count in proportion). A comparable carrying extra good modifiers that
+        ours lacks is a better item; each one counts as a difference too.
+        """
+        comp = from_trade_json(comp_json)
+        if not comp.mods:
+            return 1.0
+        if self.moddata:
+            comp.base_type = comp.base_type or comp.type_line
+            self.moddata.annotate(comp)
+        cat = self.stats
+        res, life, folded = pseudo_totals(comp)
+        values: dict[str, float] = {"__res": res, "__life": life}
+        extra = 0.0
+        target_ids = {f["id"] for f in targets}
+        for mod in comp.mods:
+            m = cat.match(mod, prefer_local=comp.has_local_mods)
+            if m is not None and m.value is not None:
+                values[m.stat_id] = values.get(m.stat_id, 0.0) + m.value
+            if mod.kind not in ("explicit", "fractured", "desecrated", "crafted") or id(mod) in folded:
+                continue
+            if (m is not None and m.stat_id in target_ids) or self._is_ignored(normalize(mod.text)):
+                continue
+            extra += (1.0 if mod.potential >= 0.7 else 0.0) if mod.potential is not None else 0.5
+        diffs = []
+        for f in targets:
+            v, scale = f.get("_value"), f.get("_scale")
+            if v is None or not scale:
+                continue
+            c = values.get("__" + f["_pseudo"]) if f.get("_pseudo") else values.get(f["id"])
+            if c is not None:
+                diffs.append(min(1.0, abs(abs(c) - abs(v)) / abs(scale)))
+        d = (sum(diffs) / len(diffs) if diffs else 0.0) + 0.15 * extra
+        return 1 / (1 + 3 * d)
 
     # --------------------------------------------------------------- verdict
     def _apply_verdict(self, item: Item, r: PriceResult) -> None:

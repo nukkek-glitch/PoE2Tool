@@ -105,6 +105,11 @@
   .tt .unicorn-tag { color:#5cc8ff; font-weight:700; letter-spacing:.05em; }
   .star { color:#5cc8ff; margin-left:4px; }
   .tt .comps tr.culled td { opacity:.45; text-decoration:line-through; }
+  .tt .comps tr.close td { color:#e8e0d0; }
+  .tt .pot { font-size:10.5px; margin-left:5px; color:var(--dim); }
+  .tt .pot.top { color:#e0b84a; }
+  .tt .expect { color:#cfc6b8; }
+  #moddata { color:var(--dim); font-size:13px; }
 
   /* shop */
   .cell.SHOP { background:rgba(120,150,200,.12); border-color:#4d5f7a; }
@@ -144,6 +149,7 @@
     <button id="viewGrid">Stash</button><button id="viewList">List</button><button id="viewShop">Shop</button><button id="viewRates">Rates</button>
     <label class="stat"><input type="checkbox" id="hideVendor"> hide VENDOR</label>
     <span class="spacer"></span>
+    <span id="moddata"></span>
     <span id="poller"></span>
     <button id="pollBtn" style="display:none" title="costs one trade search; at most once a minute">Check dump tab now</button>
     <button id="recheckAll" title="price every item again (uses trade searches)">Recheck all</button>
@@ -274,11 +280,14 @@ function tooltipHTML(e) {
 }
 function modHTML(e, m) {
   const why = e.result && e.result.left_out ? e.result.left_out[m.text] : null;
-  const tier = m.tier ? `<span class="tier" title="${m.level != null ? `affix level ${m.level}` : ""}">${esc(m.tier)}</span>` : "";
+  const tierInfo = [m.tiers ? `tier ${esc(m.tier.slice(1))} of ${m.tiers} (1 = best)` : "", m.level != null ? `affix level ${m.level}` : ""].filter(Boolean).join(", ");
+  const tier = m.tier ? `<span class="tier" title="${tierInfo}">${esc(m.tier)}</span>` : "";
+  const pot = m.potential == null || m.kind === "implicit" ? "" :
+    `<span class="pot${m.potential >= 0.9 ? " top" : ""}" title="value compared with the best this modifier can roll on this base at this item level">${Math.round(m.potential * 100)}% of max${m.best ? " " + esc(m.best) : ""}</span>`;
   const out = why ? `<div class="why">not searched: ${esc(why)}</div>` : "";
   const perfect = m.roll != null && m.roll >= 0.999 && m.kind !== "implicit";
   const roll = m.roll == null ? "" : `<span class="roll" title="roll within its tier's range">${perfect ? "perfect" : Math.round(m.roll * 100) + "%"}</span>`;
-  return `<div class="m-${m.kind}${why ? " left" : ""}${perfect ? " perfect" : ""}">${tier}${esc(m.text)}${roll}${out}</div>`;
+  return `<div class="m-${m.kind}${why ? " left" : ""}${perfect ? " perfect" : ""}">${tier}${esc(m.text)}${roll}${pot}${out}</div>`;
 }
 function priceHTML(e) {
   const r = e.result;
@@ -289,10 +298,15 @@ function priceHTML(e) {
     <div class="sub">${esc(r.method)}${r.confidence ? ` · ${esc(r.confidence)} confidence` : ""} · ${r.listings} listing${r.listings === 1 ? "" : "s"}${r.total_matches > r.listings ? ` of ${r.total_matches} matches` : ""} · priced ${ago(new Date(r.priced_at * 1000).toISOString())}</div>`;
   if (r.range_low_ex != null && r.listings >= 3)
     h += `<div class="sub">middle half of ${r.listings} asking prices: ${fmt(r.range_low_ex)}–${fmt(r.range_high_ex)} ex</div>`;
+  if (r.closest_ex != null)
+    h += `<div class="sub" title="median asking price of the (up to 5) listings whose rolls are closest to this item">closest matches: ${fmt(r.closest_ex)} ex</div>`;
+  const cal = data.status && data.status.calibration;
+  if (cal && cal.ratio != null && r.value_ex && r.status === "ok")
+    h += `<div class="sub expect" title="your shop's sales went for ${cal.ratio.toFixed(2)}× the estimate (middle half ${cal.ratio_low.toFixed(2)}–${cal.ratio_high.toFixed(2)}×). Only sold items count, so this leans low.">expected sale ≈ <b>${fmt(r.value_ex * cal.ratio)} ex</b> (${cal.ratio.toFixed(2)}× estimate, from ${cal.n} of your sales)</div>`;
   if (r.comparables && r.comparables.length) {
     const shown = r.comparables.filter(c => !c.culled).slice(0, 10).concat(r.comparables.filter(c => c.culled).slice(0, 3));
     h += `<table class="comps">${shown.map(c =>
-      `<tr class="${c.culled ? "culled" : ""}" title="${esc(c.culled ? "left out: " + c.culled : "")}"><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
+      `<tr class="${c.culled ? "culled" : c.sim >= 0.75 ? "close" : ""}" title="${esc(c.culled ? "left out: " + c.culled : c.weight != null ? `counts ${Math.round(c.weight * 100)}% (similarity × freshness)` : "")}"><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td class="num" title="how alike the rolls are">${c.sim != null ? Math.round(c.sim * 100) + "% match" : ""}</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
     if (r.comparables.length > shown.length) h += `<div class="sub">… ${r.comparables.length - shown.length} more</div>`;
   }
   if (e.source === "shop") h += shopHTML(e);
@@ -442,6 +456,7 @@ function salesHTML() {
     <div class="summary"><div>sales<b>${s.count}</b></div><div>earned<b>${fmt(s.earned_ex)} ex${div(s.earned_ex)}</b></div>
       <div>last 7 days<b>${fmt(s.earned_7d_ex)} ex${div(s.earned_7d_ex)}</b></div>
       <div>median time to sell<b>${s.median_days == null ? "–" : s.median_days.toFixed(1) + " days"}</b></div></div>`;
+  h += calibrationHTML(salesData.calibration);
   if (!salesData.sales.length) return h;
   const when = t => t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   return h + `<table><thead><tr><th></th><th>Item</th><th>Listed</th><th>Sold (seen gone)</th><th class="num">On sale</th>
@@ -455,6 +470,23 @@ function salesHTML() {
       <td class="num">${priceText(x.final_price.amount, x.final_price.currency)}</td>
       <td class="num">${fmt(x.final_price.ex)}</td><td class="num">${fmt(x.market_ex)}</td>
       <td><button onclick="notSold(${x.id})" title="remove from the sales log">not sold</button></td></tr>`).join("")}</tbody></table>`;
+}
+function calibrationHTML(cal) {
+  if (!cal) return "";
+  const pct = x => x == null ? "–" : Math.round(x * 100) + "%";
+  const days = x => x == null ? "–" : x.toFixed(1) + " d";
+  let h = `<h2 class="section">How your prices sell</h2><div class="stat">`;
+  h += cal.ratio != null
+    ? `Your sales went for <b>${cal.ratio.toFixed(2)}×</b> the tool's estimate (middle half ${cal.ratio_low.toFixed(2)}–${cal.ratio_high.toFixed(2)}×, ${cal.n} sales).
+       Item tooltips show the "expected sale" from this. Only items that sold have a price, so the figure leans low;
+       the unsold counts below show how far above the estimate buyers stop.`
+    : `After ${cal.min_sales} sales with an estimate (now ${cal.n}) this shows what your items actually sell for compared with the estimate.`;
+  h += `</div><table style="max-width:720px; margin-bottom:18px"><thead><tr><th>Asking price vs estimate</th><th class="num">Sold</th><th class="num">Median time to sell</th>
+      <th class="num">Still listed</th><th class="num">Median age</th><th class="num">Sell-through</th></tr></thead><tbody>
+    ${cal.buckets.map(b => `<tr><td>${esc(b.label)} <span class="stat">(${b.hi == null ? `over ${b.lo}×` : b.lo ? `${b.lo}–${b.hi}×` : `under ${b.hi}×`})</span></td>
+      <td class="num">${b.sold}</td><td class="num">${days(b.median_days_to_sell)}</td><td class="num">${b.unsold}</td>
+      <td class="num">${days(b.median_days_unsold)}</td><td class="num">${pct(b.sell_through)}</td></tr>`).join("")}</tbody></table>`;
+  return h;
 }
 async function loadSales() {
   try { salesData = await (await fetch("/api/sales")).json(); } catch (err) { return; }
@@ -664,6 +696,8 @@ async function refresh(force) {
     $("budget").textContent = s.budget || "";
     $("limit").textContent = s.rate_limit || "";
     $("poller").textContent = s.poller || "";
+    const md = s.moddata || "";
+    $("moddata").textContent = /affixes/.test(md) && !/failed/.test(md) ? "" : md;
     $("pollBtn").style.display = s.polling ? "" : "none";
     checkSales(s);
     if (text === lastJson && !force) return;   // nothing changed: don't disturb hover/scroll

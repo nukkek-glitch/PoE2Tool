@@ -334,3 +334,40 @@ def test_prices_in_non_currency_items_are_ignored(api, cfg):
     assert res.listings == 2 and res.value_ex == 6
     assert any("non-currency" in n for n in res.notes)
     assert api.exchange_calls == []  # no attempt to find a waystone exchange rate
+
+
+def _ring_listing(amount, life, dex, extra=None, days=None, account="x"):
+    from datetime import datetime, timedelta, timezone
+    mods = [f"+{life} to maximum Life", f"+{dex} to Dexterity", "+38% to Fire Resistance",
+            "+12% to Lightning Resistance"] + (extra or [])
+    indexed = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if days is not None else ""
+    return {"listing": {"price": {"type": "~price", "amount": amount, "currency": "exalted"},
+                        "account": {"name": account}, "indexed": indexed},
+            "item": {"frameType": 2, "name": "C", "typeLine": "Sapphire Ring", "baseType": "Sapphire Ring",
+                     "ilvl": 80, "implicitMods": ["+20% to Cold Resistance"], "explicitMods": mods}}
+
+
+def test_similar_and_fresh_listings_count_most(api, cfg):
+    api.search_responses = [{"id": "s1", "result": [f"i{i}" for i in range(5)], "total": 5}]
+    api.fetch_responses["s1"] = [
+        _ring_listing(20, 87, 21, days=40, account="old"),         # same item, unsold for 40 days
+        _ring_listing(30, 88, 21, days=0.2, account="twin"),       # same item, fresh
+        _ring_listing(32, 90, 22, days=1, account="twin2"),
+        _ring_listing(60, 160, 40, days=0.5, account="better"),    # much better rolls
+        _ring_listing(65, 87, 21, ["+30% increased Movement Speed"], days=0.5, account="extra"),
+    ]
+    res = Pricer(api, cfg).price(parse_clipboard(RARE_RING))
+    by = {c["account"]: c for c in res.comparables}
+    assert by["twin"]["sim"] > 0.95 and by["better"]["sim"] < 0.5 and by["extra"]["sim"] < 0.9
+    assert by["old"]["weight"] < 0.2 < by["twin"]["weight"]
+    # Unweighted this would be the median of 20, 30, 32 = 30; the stale 20 ex barely counts.
+    assert res.value_ex == 30 or res.value_ex == 31
+    # Close matches (sim >= 0.75) leave out the much better ring: median of 20, 30, 32, 65.
+    assert res.closest_ex == 31
+
+
+def test_weighted_median_matches_plain_median_with_equal_weights():
+    from poe2pricer.pricing import weighted_median
+    assert weighted_median([(2, 1), (10, 1)]) == 6
+    assert weighted_median([(1, 1), (2, 1), (3, 1)]) == 2
+    assert weighted_median([(1, 0.1), (2, 1), (3, 5)]) == 3

@@ -82,7 +82,7 @@ class SalesLog:
         with self._lock:
             return self._sales[-1] if self._sales else None
 
-    def snapshot(self) -> dict:
+    def snapshot(self, open_listings: list | None = None) -> dict:
         with self._lock:
             sales = list(self._sales)
         earned = [s["final_price"]["ex"] for s in sales if (s.get("final_price") or {}).get("ex") is not None]
@@ -97,5 +97,65 @@ class SalesLog:
                                     if s.get("gone_at", 0) >= week and s["final_price"].get("ex") is not None),
                 "median_days": statistics.median(days) if days else None,
             },
+            "calibration": calibrate(sales, open_listings or []),
             "seq": self.seq,
         }
+
+
+# ------------------------------------------------------------------ calibration
+CALIBRATION_MIN_SALES = 5
+BUCKETS = (("below market", 0.0, 0.9), ("at market", 0.9, 1.2), ("above market", 1.2, float("inf")))
+
+
+def _q(values: list[float], q: float) -> float:
+    v = sorted(values)
+    pos = (len(v) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (pos - lo)
+
+
+def calibrate(sales: list[dict], open_listings: list[tuple[float, float, float | None]]) -> dict:
+    """What your own shop says about the estimates.
+
+    sales: sale records (final_price.ex and market_ex = the estimate when it sold).
+    open_listings: (asking ex, estimate ex, days listed) for shop items still unsold.
+
+    Two caveats keep this honest. Only items that sold have a final price, so the
+    sold-at ratio leans low (overpriced items simply don't show up). The buckets
+    therefore also count what is still unsold at each price level: the sell-through
+    there is the better signal of where the market really is.
+    """
+    ratios, rows = [], {label: {"sold": [], "unsold": []} for label, _, _ in BUCKETS}
+
+    def bucket(r: float) -> str:
+        return next(label for label, lo, hi in BUCKETS if lo <= r < hi)
+
+    for s in sales:
+        price, market = (s.get("final_price") or {}).get("ex"), s.get("market_ex")
+        if not price or not market or price <= 0 or market <= 0:
+            continue
+        r = price / market
+        ratios.append(r)
+        rows[bucket(r)]["sold"].append(s.get("days_listed"))
+    for price, market, age in open_listings:
+        if price and market and price > 0 and market > 0:
+            rows[bucket(price / market)]["unsold"].append(age)
+
+    def med(xs):
+        xs = [x for x in xs if x is not None]
+        return statistics.median(xs) if xs else None
+
+    buckets = []
+    for label, lo, hi in BUCKETS:
+        sold, unsold = rows[label]["sold"], rows[label]["unsold"]
+        total = len(sold) + len(unsold)
+        buckets.append({"label": label, "lo": lo, "hi": None if hi == float("inf") else hi,
+                        "sold": len(sold), "unsold": len(unsold),
+                        "sell_through": len(sold) / total if total else None,
+                        "median_days_to_sell": med(sold), "median_days_unsold": med(unsold)})
+    out = {"n": len(ratios), "ratio": None, "ratio_low": None, "ratio_high": None,
+           "min_sales": CALIBRATION_MIN_SALES, "buckets": buckets}
+    if len(ratios) >= CALIBRATION_MIN_SALES:
+        out.update(ratio=statistics.median(ratios), ratio_low=_q(ratios, 0.25), ratio_high=_q(ratios, 0.75))
+    return out

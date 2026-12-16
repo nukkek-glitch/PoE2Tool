@@ -67,6 +67,12 @@ class Mod:
     # Where the rolled value sits in its tier's range: 0 = worst, 1 = perfect.
     # Known for trade items (magnitudes) and Ctrl+Alt+C copies ("+29(25-29) ...").
     roll: float | None = None
+    # From the game's mod table (moddata.py): value / best value possible on this
+    # base at this item level (1.0 = top of the best reachable tier), that best
+    # value as text, and how many tiers this modifier has on this base.
+    potential: float | None = None
+    best: str = ""
+    tiers: int | None = None
 
 
 @dataclass

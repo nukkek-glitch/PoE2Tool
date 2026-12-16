@@ -123,6 +123,14 @@ market estimate, the ratio between them and how long it has been on sale:
   summary shows the total earned, the last 7 days and the median time to sell.
   You get a line in the console, a Windows beep (`sale_sound`), a pop-up on the
   page, and with **🔔 Alerts on** a sound and desktop notification too.
+- **How your prices sell.** Once at least five logged sales have a market
+  estimate, the Shop page shows what they went for compared with the estimate
+  (e.g. "0.85×"), and every item tooltip adds an *expected sale* line using that
+  ratio. A table splits your listings into below / at / above the estimate,
+  with how many sold, how fast, and how many are still waiting. Treat the
+  ratio with care: only items that sold have a price, so it leans low, and if
+  you always list at the suggested price it mostly measures your own habit.
+  The sell-through column is the more honest signal of where buyers stop.
 - **"Sold" is a guess.** The trade site doesn't say why a listing vanished. If
   the item moved to another listed tab, the tool notices. If you took it out
   into a private tab, it looks exactly like a sale: use **not sold** on the
@@ -220,12 +228,24 @@ read, one per seller, excluding your own:
    cheapest are often bait or AFK sellers). With only two or three listings,
    only extreme prices are culled, since there's no telling which one is odd.
    Culled listings stay visible in the tooltip, struck through.
-3. **The estimate is the median of the cheapest half** of what's left (at
-   least three listings). Asking prices run above what items really sell for,
-   so the overall median would be too optimistic.
-4. **Confidence** depends on the number of listings and how tightly their
-   prices agree. The tooltip shows the middle half of the asking prices, so
-   you can see the spread yourself.
+3. **Each listing gets a weight: similarity × freshness.**
+   - *Similarity* compares the listing's values with yours on every searched
+     stat, scaled by the best value that stat can roll (so 5 points of life
+     matter less than 5 % movement speed). Listings with valuable extra
+     modifiers you don't have count less too. The tooltip shows it as
+     "% match".
+   - *Freshness*: a listing up for 5 days counts half as much as a new one,
+     for 15 days a quarter. Items that sit unsold for weeks are overpriced by
+     definition.
+4. **The estimate is the weighted median of the cheapest half** of what's left
+   (at least three listings). Asking prices run above what items really sell
+   for, so the overall median would be too optimistic. The tooltip also shows
+   the median of the (up to five) **closest matches**, listings at 75 % match
+   or better.
+5. **Confidence** depends on the effective number of listings (a pile of
+   stale or dissimilar ones counts as fewer) and how tightly their prices
+   agree. The tooltip shows the middle half of the asking prices, so you can
+   see the spread yourself.
 
 **Perfect rolls.** Each modifier shows where its value sits in its tier's
 range (e.g. "+32% to Cold Resistance 25%"). Perfect ones are shown in blue,
@@ -233,6 +253,26 @@ items with at least one get a blue frame in the stash view, and items where
 *every* modifier rolled perfectly ("unicorns") glow. This needs the roll
 ranges: listed items have them, and so do **Ctrl+Alt+C** copies; plain Ctrl+C
 copies don't.
+
+**Modifier tiers and roll ranges.** The game's full affix table (every tier,
+its value range, required level and which bases it rolls on) is downloaded
+from [RePoE](https://repoe-fork.github.io/poe2/), a community export of the
+game files, about 13 MB once a week, shrunk to `.cache/moddata.json` (~1 MB).
+The request carries only the generic tool User-Agent. With it, every modifier,
+including plain Ctrl+C copies, gets:
+
+- its **tier** (S2 = second-best suffix tier on this base) and the level it
+  needs, which drives the low-tier rule below;
+- its **roll** inside that tier's range;
+- its **potential**: the value compared with the best that modifier can roll
+  on this base at this item level ("93% of max 40"). 90 % and up is shown in
+  gold. When a search finds nothing, the modifier with the lowest potential is
+  dropped first, and similarity uses the best value as its scale.
+
+Potential is measured against the game's possible values, not against what's
+on the market, so "93 % of max" is not the same as "top 7 % of listings". The
+header shows the download status until the data is ready; without it the tool
+works as before.
 
 **Low-tier affixes are left out too.** Trade data includes each affix's tier
 and the item level that tier requires. An affix needing less than half the
@@ -243,10 +283,10 @@ without spending a search. When a search finds nothing, the weakest affix is
 dropped first. The tool deliberately uses the required level rather than the
 tier number, because sources disagree on whether PoE2 counts tiers up or down.
 
-For Ctrl+C items, the copied text has no affix levels. With **Ctrl+Alt+C**
-(advanced copy) it does include affix names, and the tool fills in their
-levels from the listings it has already fetched. This knowledge builds up over
-time and is saved in `.cache/affix-levels.json`.
+For Ctrl+C items, the copied text has no affix levels; the tier table above
+fills them in. If it isn't available, **Ctrl+Alt+C** (advanced copy) includes
+affix names, and the tool fills in their levels from the listings it has
+already fetched (saved in `.cache/affix-levels.json`).
 
 The hover tooltip shows each modifier's tier, greys out the ones that weren't
 searched (and why), and lists the comparables behind every estimate. If a price

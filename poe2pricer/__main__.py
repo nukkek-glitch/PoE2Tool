@@ -14,12 +14,14 @@ import logging
 import os
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
 from .config import Config, load_config, update_config_file
 from .item import Item, from_trade_json, parse_clipboard
 from .paths import app_dir, is_frozen, read_resource
+from .moddata import ModData
 from .pricing import Pricer, robust_ratio
 from .sales import SalesLog
 from .sources.listed import ListedPoller
@@ -36,8 +38,10 @@ class App:
         self.cfg = cfg
         self.config_path = config_path
         self.api = TradeAPI(cfg)
-        self.pricer = Pricer(self.api, cfg)
+        self.moddata = ModData(cfg.cache_dir)
+        self.pricer = Pricer(self.api, cfg, moddata=self.moddata)
         self.store = Store(Path(cfg.cache_dir) / "items.json")
+        self.moddata.load_in_background(self._on_moddata)
         self.worker = Worker(self.pricer, self.store, quiet=quiet)
         self.sales = SalesLog(Path(cfg.cache_dir) / "sales.json")
         self.poller: ListedPoller | None = None
@@ -51,6 +55,21 @@ class App:
         print(f"Watching listings of {self.cfg.account_name} ({tabs}) every {self.cfg.listed_poll_minutes} min.")
         return True
 
+    def _open_shop_listings(self) -> list[tuple[float, float, float | None]]:
+        now = time.time()
+        return [(e.item.price_ex, e.result.value_ex,
+                 (now - e.item.listed_since) / 86400 if e.item.listed_since else None)
+                for e in self.store.entries(("shop",))
+                if e.result and e.result.value_ex and e.item.price_ex]
+
+    def sales_snapshot(self) -> dict:
+        return self.sales.snapshot(self._open_shop_listings())
+
+    def _on_moddata(self) -> None:
+        """Tier data just arrived: give items already in the store their tiers and potential."""
+        n = self.store.update_items(lambda it: self.moddata.annotate(it) > 0)
+        log.info("%s; annotated %d stored items", self.moddata.status, n)
+
     def _on_sale(self, sale: dict) -> None:
         price = sale.get("final_price") or {}
         days = sale.get("days_listed")
@@ -62,6 +81,10 @@ class App:
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
             except Exception:
                 pass
+
+    def _calibration_summary(self) -> dict:
+        cal = self.sales_snapshot()["calibration"]
+        return {k: cal[k] for k in ("n", "ratio", "ratio_low", "ratio_high", "min_sales")}
 
     def status(self) -> dict:
         return {
@@ -77,8 +100,10 @@ class App:
             "sell_threshold_ex": self.cfg.sell_threshold_ex,
             "stale_listing_days": self.cfg.stale_listing_days,
             "overpriced_ratio": self.cfg.overpriced_ratio,
+            "moddata": self.moddata.status,
             "sales_seq": self.sales.seq,
             "last_sale": self.sales.last(),
+            "calibration": self._calibration_summary(),
         }
 
     def recheck(self, entry_id: int | None) -> None:
@@ -224,7 +249,9 @@ def split_items(text: str) -> list[str]:
 
 
 def cmd_price(cfg: Config, args) -> int:
-    pricer = Pricer(TradeAPI(cfg), cfg)
+    moddata = ModData(cfg.cache_dir)
+    moddata.load()
+    pricer = Pricer(TradeAPI(cfg), cfg, moddata=moddata)
     texts = split_items(Path(args.file).read_text(encoding="utf-8"))
     items = [i for i in (parse_clipboard(t) for t in texts) if i]
     if not items:
@@ -258,6 +285,9 @@ def cmd_diagnose(cfg: Config, args) -> int:
         life_p = pricer.stats.total_life_pseudo()
         print(f"Pseudo stats: resistance={res_p.id if res_p else 'NOT FOUND'} ({res_p.text if res_p else ''}), "
               f"life={life_p.id if life_p else 'NOT FOUND'}")
+        moddata = ModData(cfg.cache_dir)
+        moddata.load()
+        print(moddata.status.capitalize() + (" (from repoe-fork.github.io)" if moddata.ready else ""))
         for cur in ("divine", "chaos"):
             ratios, _ = pricer.exchange_ratios(cur)
             if ratios:
