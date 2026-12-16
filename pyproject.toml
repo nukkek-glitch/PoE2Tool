@@ -1,6 +1,6 @@
 [project]
 name = "poe2pricer"
-version = "0.4.0"
+version = "0.4.1"
 description = "Private helper that prices Path of Exile 2 items against the official trade site"
 requires-python = ">=3.11"
 dependencies = ["requests>=2.28"]

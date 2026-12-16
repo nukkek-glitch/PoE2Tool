@@ -93,6 +93,19 @@
   .rates h3 { margin:16px 0 4px; font-size:14px; color:var(--maybe); font-weight:600; }
   .up { color:var(--sell); } .down { color:var(--check); } .low-vol { opacity:.55; }
 
+  /* perfect rolls */
+  .tt .perfect { color:#5cc8ff; text-shadow:0 0 6px rgba(92,200,255,.55); }
+  .tt .roll { font-size:10.5px; color:var(--dim); margin-left:5px; }
+  .tt .perfect .roll { color:#5cc8ff; }
+  .cell.has-perfect { box-shadow:inset 0 0 0 2px #3fa9ff; }
+  .cell.unicorn { z-index:1; animation:glow 1.4s ease-in-out infinite alternate; }
+  @keyframes glow { from { box-shadow:0 0 6px 1px #3fa9ff, inset 0 0 0 2px #7fd0ff; }
+                    to   { box-shadow:0 0 18px 6px #58b8ff, inset 0 0 0 2px #cfeeff; } }
+  .tt.unicorn { box-shadow:0 0 22px 5px rgba(80,180,255,.65); }
+  .tt .unicorn-tag { color:#5cc8ff; font-weight:700; letter-spacing:.05em; }
+  .star { color:#5cc8ff; margin-left:4px; }
+  .tt .comps tr.culled td { opacity:.45; text-decoration:line-through; }
+
   /* shop */
   .cell.SHOP { background:rgba(120,150,200,.12); border-color:#4d5f7a; }
   .warnings { color:#ffb37a; font-size:12px; }
@@ -252,7 +265,10 @@ function tooltipHTML(e) {
   if (e.corrupted) flags.push(`<div class="corrupt">Corrupted</div>`);
   if (flags.length) secs.push(flags.join(""));
   if (e.note || e.stash) secs.push(`<div class="prop">${esc(e.stash ? `Tab: ${e.stash}` : "")}${e.note && e.stash ? " · " : ""}${esc(e.note)}</div>`);
-  return `<div class="tt" style="--rc:${rc}"><div class="head">${head}</div>
+  const ro = e.rolls || {};
+  if (ro.unicorn) secs.push(`<div class="unicorn-tag">✦ every modifier rolled perfectly ✦</div>`);
+  else if (ro.perfect) secs.push(`<div class="prop" style="color:#5cc8ff">${ro.perfect} perfect roll${ro.perfect > 1 ? "s" : ""}${ro.known < ro.rolled ? ` <span class="stat">(${ro.rolled - ro.known} modifier${ro.rolled - ro.known > 1 ? "s" : ""} without range info - use Ctrl+Alt+C)</span>` : ""}</div>`);
+  return `<div class="tt${ro.unicorn ? " unicorn" : ""}" style="--rc:${rc}"><div class="head">${head}</div>
     ${secs.map(s => `<div class="sec">${s}</div>`).join("")}
     <div class="sec price">${priceHTML(e)}</div></div>`;
 }
@@ -260,7 +276,9 @@ function modHTML(e, m) {
   const why = e.result && e.result.left_out ? e.result.left_out[m.text] : null;
   const tier = m.tier ? `<span class="tier" title="${m.level != null ? `affix level ${m.level}` : ""}">${esc(m.tier)}</span>` : "";
   const out = why ? `<div class="why">not searched: ${esc(why)}</div>` : "";
-  return `<div class="m-${m.kind}${why ? " left" : ""}">${tier}${esc(m.text)}${out}</div>`;
+  const perfect = m.roll != null && m.roll >= 0.999 && m.kind !== "implicit";
+  const roll = m.roll == null ? "" : `<span class="roll" title="roll within its tier's range">${perfect ? "perfect" : Math.round(m.roll * 100) + "%"}</span>`;
+  return `<div class="m-${m.kind}${why ? " left" : ""}${perfect ? " perfect" : ""}">${tier}${esc(m.text)}${roll}${out}</div>`;
 }
 function priceHTML(e) {
   const r = e.result;
@@ -269,9 +287,13 @@ function priceHTML(e) {
   let h = `<span class="verdict v-${r.verdict}">${r.verdict}</span>${stale}
     <span class="big" style="margin-left:6px">${money(r.value_ex)}</span>${equiv(r.value_ex)}
     <div class="sub">${esc(r.method)}${r.confidence ? ` · ${esc(r.confidence)} confidence` : ""} · ${r.listings} listing${r.listings === 1 ? "" : "s"}${r.total_matches > r.listings ? ` of ${r.total_matches} matches` : ""} · priced ${ago(new Date(r.priced_at * 1000).toISOString())}</div>`;
+  if (r.range_low_ex != null && r.listings >= 3)
+    h += `<div class="sub">middle half of ${r.listings} asking prices: ${fmt(r.range_low_ex)}–${fmt(r.range_high_ex)} ex</div>`;
   if (r.comparables && r.comparables.length) {
-    h += `<table class="comps">${r.comparables.slice(0, 8).map(c =>
-      `<tr><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
+    const shown = r.comparables.filter(c => !c.culled).slice(0, 10).concat(r.comparables.filter(c => c.culled).slice(0, 3));
+    h += `<table class="comps">${shown.map(c =>
+      `<tr class="${c.culled ? "culled" : ""}" title="${esc(c.culled ? "left out: " + c.culled : "")}"><td>${esc(c.amount)} ${esc(c.currency)}</td><td class="num">${fmt(c.ex)} ex</td><td>${esc(ago(c.indexed))}</td><td>${esc(c.account || "")}</td></tr>`).join("")}</table>`;
+    if (r.comparables.length > shown.length) h += `<div class="sub">… ${r.comparables.length - shown.length} more</div>`;
   }
   if (e.source === "shop") h += shopHTML(e);
   if (e.suggested) h += `<div class="suggest sub">Suggested listing: <b>${esc(e.suggested.amount)} ${esc(e.suggested.currency)}</b>
@@ -321,14 +343,23 @@ function cellHTML(e, style) {
   if (e.source === "shop") {
     const inner = e.icon ? `<img src="${esc(e.icon)}" alt="">` : `<div class="noicon">${esc(e.item_name || e.type_line)}</div>`;
     const b = e.price_ex != null ? `<span class="badge">${badge(e.price_ex)}</span>` : "";
-    return `<div class="cell SHOP${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style};${warnStyle(shopWarn(e))}">${inner}${b}</div>`;
+    return `<div class="cell SHOP${rollClass(e)}${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style};${warnStyle(shopWarn(e))}">${inner}${b}</div>`;
   }
   const v = isPending(e) && !e.result ? "pending" : verdictOf(e);
   const pend = isPending(e) ? " pending" : "";
   const inner = e.icon ? `<img src="${esc(e.icon)}" alt="">`
     : `<div class="noicon" style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.item_name || e.type_line)}</div>`;
   const b = e.result && e.result.value_ex != null && v !== "VENDOR" ? `<span class="badge">${badge(e.result.value_ex)}</span>` : "";
-  return `<div class="cell ${v}${pend}${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style}">${inner}${b}</div>`;
+  return `<div class="cell ${v}${pend}${rollClass(e)}${selected === e.id ? " selected" : ""}" data-id="${e.id}" style="${style}">${inner}${b}</div>`;
+}
+function stars(e) {
+  const ro = e.rolls || {};
+  return ro.unicorn ? `<span class="star" title="every modifier rolled perfectly">✦ unicorn</span>`
+    : ro.perfect ? `<span class="star" title="${ro.perfect} perfect roll(s)">${"★".repeat(Math.min(ro.perfect, 6))}</span>` : "";
+}
+function rollClass(e) {
+  const ro = e.rolls || {};
+  return ro.unicorn ? " unicorn" : ro.perfect ? " has-perfect" : "";
 }
 function tabOf(e) { return e.source === "clipboard" ? CLIP : (e.stash || "?"); }
 function renderGrid(items) {
@@ -371,7 +402,7 @@ function renderList(items) {
       return `<tr class="row ${e.source === "shop" ? "" : v}" data-id="${e.id}" style="${warnStyle(shopWarn(e))}">
         <td class="icon">${e.icon ? `<img src="${esc(e.icon)}" alt="">` : ""}</td>
         <td><span class="verdict v-${r ? v : "pending"}">${r ? v : (e.state === "pricing" ? "pricing…" : "queued")}</span></td>
-        <td style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.name)}</td>
+        <td style="color:var(${RCOLOR[e.rarity] || "--r-normal"})">${esc(e.name)}${stars(e)}</td>
         <td class="num">${r ? money(r.value_ex) : "–"}</td><td>${r ? esc(r.confidence || "–") : ""}</td>
         <td>${r ? r.listings : ""}</td><td class="stat">${e.source === "clipboard" ? "copied" : esc(e.stash) + (e.source === "shop" ? " (shop)" : "")}</td></tr>`;
     }).join("")}</tbody></table>`;

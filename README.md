@@ -209,14 +209,30 @@ ignoring bait clusters at the cheap end. Set `rate_source = "trade"` to always
 use those. They can be badly off for currencies few people list on the trade
 site: in one case they valued chaos at ~200 ex instead of ~7.
 
-**The estimate itself** depends on `listing_status`:
+**The estimate itself.** Up to 30 of the cheapest comparable listings are
+read, one per seller, excluding your own:
 
-- **`securable` (instant buyout, the default).** Those listings can really be
-  bought at that price, so the cheapest ones *are* the market: to sell, you
-  have to compete with them. The estimate is the median of the cheapest three
-  comparables, one per seller, excluding your own.
-- **Any other status (whisper listings).** The cheapest listings are often
-  bait or AFK sellers, so very low outliers are dropped first.
+1. **Prices quoted in non-currency items are dropped,** e.g. "5645 Waystone
+   (Tier 11)": that's a dump-tab placeholder, not a price.
+2. **Outliers are culled** around the lower median: anything above 4× it
+   (placeholder "~price 999 divine" tabs, wishful thinking), and from four
+   listings up anything below ¼ of it (½ for whisper listings, where the
+   cheapest are often bait or AFK sellers). With only two or three listings,
+   only extreme prices are culled, since there's no telling which one is odd.
+   Culled listings stay visible in the tooltip, struck through.
+3. **The estimate is the median of the cheapest half** of what's left (at
+   least three listings). Asking prices run above what items really sell for,
+   so the overall median would be too optimistic.
+4. **Confidence** depends on the number of listings and how tightly their
+   prices agree. The tooltip shows the middle half of the asking prices, so
+   you can see the spread yourself.
+
+**Perfect rolls.** Each modifier shows where its value sits in its tier's
+range (e.g. "+32% to Cold Resistance 25%"). Perfect ones are shown in blue,
+items with at least one get a blue frame in the stash view, and items where
+*every* modifier rolled perfectly ("unicorns") glow. This needs the roll
+ranges: listed items have them, and so do **Ctrl+Alt+C** copies; plain Ctrl+C
+copies don't.
 
 **Low-tier affixes are left out too.** Trade data includes each affix's tier
 and the item level that tier requires. An affix needing less than half the

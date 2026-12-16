@@ -34,7 +34,7 @@ def test_store_survives_restart(tmp_path):
     again = Store(path)
     snap = {d["id"]: d for d in again.snapshot()}
     assert snap[e.id]["result"]["value_ex"] == 12.5
-    assert snap[e.id]["mods"][0] == {"text": "+20% to Cold Resistance", "kind": "implicit", "tier": "", "level": None}
+    assert snap[e.id]["mods"][0] == {"text": "+20% to Cold Resistance", "kind": "implicit", "tier": "", "level": None, "roll": None}
     assert snap[pending.id]["state"] == "queued"  # will be priced again
     assert again.add(parse_clipboard(RARE_RING)) is None  # duplicate still detected
     assert again.add(parse_clipboard(RARE_RING.replace("Rapture", "Third"))).id == pending.id + 1

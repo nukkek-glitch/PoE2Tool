@@ -39,16 +39,25 @@ Monsters deal 20% extra Damage as Fire
 """
 
 
-def test_estimate_instant_buyout_trusts_cheapest():
-    # Instant-buyout listings can really be bought, so the cheap ones are the market.
-    typical, low, n = estimate([1, 20, 21, 22, 25, 30, 40], instant=True)
-    assert low == 1 and typical == 20 and n == 7
+def test_estimate_uses_cheapest_half_not_just_three():
+    prices = [1, 20, 21, 22, 25, 30, 40, 42, 45, 50]
+    est = estimate(prices, instant=True)
+    # 1 is under a quarter of the lower median (25) and culled; 9 left, median of cheapest 5
+    assert est.count == 9 and est.low == 20 and est.typical == 22
+    assert est.p25 == 22 and est.p75 == 42
+
+
+def test_estimate_culls_placeholder_prices():
+    # The Lazuli Ring case: 2 ex, 10 ex and a "5645 waystone" dump-tab price (79030 ex)
+    est = estimate([2, 10, 79030], instant=False)
+    assert est.count == 2 and est.typical == 6  # median of 2 and 10, not of 10 and 79030
+    est = estimate([10, 79030], instant=True)
+    assert est.typical == 10
 
 
 def test_estimate_whisper_listings_drop_bait():
-    typical, low, n = estimate([1, 20, 21, 22, 25, 30, 40], instant=False)
-    # 1 is far below the median of the cheapest ten (22) and is ignored
-    assert low == 20 and typical == 22 and n == 7
+    est = estimate([1, 20, 21, 22, 25, 30, 40], instant=False)
+    assert est.low == 20 and est.count == 6
 
 
 def test_estimate_empty():
@@ -96,11 +105,11 @@ def test_rare_query_uses_pseudo_and_converts_currency(api, cfg):
     # implicit 20 cold + 38 fire + 12 lightning = 70 -> min 59; life 87 -> 73
     assert ids == {"pseudo.pseudo_total_elemental_resistance": 59, "pseudo.pseudo_total_life": 73,
                    "explicit.dex": 17}
-    # own listing excluded; 1 divine = 151 ex (median of 150, 152); instant buyout: median of cheapest 3
-    assert res.listings == 3 and res.value_ex == 25 and res.low_ex == 20
-    assert [(c["amount"], c["currency"], c["account"]) for c in res.comparables] == [
-        (20, "exalted", "a"), (25, "exalted", "c"), (1, "divine", "b")]
-    assert res.status == "ok" and res.verdict == "SELL"
+    # own listing excluded; 1 divine = 151 ex (median of 150, 152) is 6x the rest: culled
+    assert res.listings == 2 and res.value_ex == 22.5 and res.low_ex == 20 and res.culled == 1
+    assert [(c["amount"], c["currency"], c["account"], "culled" in c) for c in res.comparables] == [
+        (20, "exalted", "a", False), (25, "exalted", "c", False), (1, "divine", "b", True)]
+    assert res.status == "ok" and res.verdict == "CHECK"  # only 2 listings: low confidence
     assert res.trade_url == "https://trade/s1"
 
 
@@ -315,3 +324,13 @@ def test_suggested_listing_price():
     s = suggest_listing(PriceResult(status="ok", method="stats", value_ex=400, low_ex=380), 190)
     assert (s["amount"], s["currency"], s["note"]) == (2.0, "divine", "~price 2 divine")
     assert suggest_listing(PriceResult(status="no_data"), 190) is None
+
+
+def test_prices_in_non_currency_items_are_ignored(api, cfg):
+    api.search_responses = [{"id": "s1", "result": ["i1", "i2", "i3"], "total": 3}]
+    api.fetch_responses["s1"] = [listing(2, account="a"), listing(10, account="b"),
+                                 listing(5645, "waystone-15", account="c")]
+    res = Pricer(api, cfg).price(parse_clipboard(RARE_RING))
+    assert res.listings == 2 and res.value_ex == 6
+    assert any("non-currency" in n for n in res.notes)
+    assert api.exchange_calls == []  # no attempt to find a waystone exchange rate

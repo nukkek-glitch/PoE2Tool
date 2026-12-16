@@ -17,6 +17,29 @@ MOD_KINDS = ("implicit", "explicit", "rune", "enchant", "crafted", "fractured", 
 _KIND_SUFFIX = re.compile(r"\s*\((implicit|rune|enchant|crafted|fractured|desecrated)\)\s*$", re.I)
 # Advanced copy: "+29(25-29) to maximum Life" -> "+29 to maximum Life".
 _ROLL_RANGE = re.compile(r"\((?:[+-]?\d+(?:\.\d+)?)-(?:[+-]?\d+(?:\.\d+)?)\)")
+# The same, capturing value and range: "29(25-29)".
+_VALUE_RANGE = re.compile(r"([+-]?\d+(?:\.\d+)?)\(([+-]?\d+(?:\.\d+)?)-([+-]?\d+(?:\.\d+)?)\)")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+PERFECT_ROLL = 0.999
+
+
+def roll_quality(value: float, lo: float, hi: float) -> float | None:
+    """0..1 position of value in [lo, hi], by magnitude (bigger = better; "reduced" mods are
+    stored as negative numbers but shown as positive). None for fixed values or a mismatch."""
+    lo, hi = sorted((abs(lo), abs(hi)))
+    v = abs(value)
+    if hi - lo < 1e-9:
+        return 1.0 if abs(v - hi) < 1e-9 else None  # fixed value: it can't roll better
+    q = (v - lo) / (hi - lo)
+    if q < -0.02 or q > 1.02:  # value outside its range: units differ, don't guess
+        return None
+    return min(1.0, max(0.0, q))
+
+
+def _mean(vals: list[float]) -> float | None:
+    return sum(vals) / len(vals) if vals else None
+
+
 # "Key: value" property lines ("Armour: 120 (augmented)", "Requires: Level 52", ...).
 _PROPERTY = re.compile(r"^[A-Z][A-Za-z' ]{1,40}: ")
 # Trade JSON markup: "[Resistances|Fire Resistance]" -> "Fire Resistance", "[Life]" -> "Life".
@@ -41,6 +64,9 @@ class Mod:
     affix: str = ""             # affix name, e.g. "Hale"
     tier: str = ""              # as the game/trade site labels it, e.g. "P6", "S4"
     level: int | None = None    # item level the affix tier requires: higher = better tier
+    # Where the rolled value sits in its tier's range: 0 = worst, 1 = perfect.
+    # Known for trade items (magnitudes) and Ctrl+Alt+C copies ("+29(25-29) ...").
+    roll: float | None = None
 
 
 @dataclass
@@ -82,6 +108,15 @@ class Item:
         if self.item_id:
             return self.item_id
         return hashlib.sha1(self.raw.encode("utf-8")).hexdigest()[:16]
+
+    def roll_summary(self) -> dict:
+        """Perfect-roll counts over the rolled (non-implicit) modifiers."""
+        rolled = [m for m in self.mods if m.kind in ("explicit", "fractured", "desecrated", "crafted")]
+        known = [m for m in rolled if m.roll is not None]
+        perfect = sum(1 for m in known if m.roll >= PERFECT_ROLL)
+        return {"rolled": len(rolled), "known": len(known), "perfect": perfect,
+                # every rolled modifier known and perfect, and at least two of them
+                "unicorn": len(rolled) >= 2 and len(known) == len(rolled) and perfect == len(rolled)}
 
     def signature(self) -> tuple:
         """What identifies the same physical item whether copied with Ctrl+C or read from
@@ -211,10 +246,12 @@ def _parse_body_line(item: Item, line: str) -> None:
     if m:
         kind = m.group(1).lower()
         line = line[: m.start()]
+    rolls = [roll_quality(float(v), float(lo), float(hi)) for v, lo, hi in _VALUE_RANGE.findall(line)]
+    rolls = [r for r in rolls if r is not None]
     line = _ROLL_RANGE.sub("", line)
     line = re.sub(r"\s+—\s+Unscalable Value\s*$", "", line).strip()
     if line:
-        item.mods.append(Mod(text=line, kind=kind))
+        item.mods.append(Mod(text=line, kind=kind, roll=_mean(rolls)))
 
 
 # --------------------------------------------------------------------------- trade JSON
@@ -327,6 +364,42 @@ def _apply_affixes(mod: Mod, sources: list[dict]) -> None:
     mod.affix = best.get("name") or ""
     mod.tier = str(best.get("tier") or "")
     mod.level = affix_level(best)
+    mod.roll = _roll_from_magnitudes(mod, sources)
+
+
+def _roll_from_magnitudes(mod: Mod, sources: list[dict]) -> float | None:
+    """Roll quality of a trade mod line from its affixes' magnitudes
+    ([{"hash": stat id, "min": .., "max": ..}], one per number in the line).
+    Several affixes adding to one line: their ranges add up."""
+    if not mod.stat_id:
+        return None
+    lows: list[float] | None = None
+    highs: list[float] = []
+    for affix in sources:
+        mags = [m for m in affix.get("magnitudes") or []
+                if isinstance(m, dict) and m.get("hash") == mod.stat_id]
+        if not mags:
+            continue
+        try:
+            lo = [float(m["min"]) for m in mags]
+            hi = [float(m.get("max", m["min"])) for m in mags]
+        except (KeyError, TypeError, ValueError):
+            return None
+        if lows is None:
+            lows, highs = lo, hi
+        elif len(lo) == len(lows):
+            lows = [a + b for a, b in zip(lows, lo)]
+            highs = [a + b for a, b in zip(highs, hi)]
+        else:
+            return None
+    if not lows:
+        return None
+    values = [float(v) for v in _NUMBER.findall(mod.text)]
+    if len(values) != len(lows):
+        return None
+    rolls = [roll_quality(v, lo, hi) for v, lo, hi in zip(values, lows, highs)]
+    rolls = [r for r in rolls if r is not None]
+    return _mean(rolls)
 
 
 def _attach_trade_hashes(mods: list[Mod], hashes: list, affixes: list) -> None:

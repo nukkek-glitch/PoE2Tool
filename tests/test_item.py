@@ -1,3 +1,5 @@
+import pytest
+
 from poe2pricer.item import from_trade_json, parse_clipboard, strip_markup
 
 RARE_RING = """Item Class: Rings
@@ -169,3 +171,34 @@ def test_trade_mod_lines_as_objects():
         ("explicit", "+87 to maximum Life", "explicit.life", "Hale", "P4", 44),
         ("explicit", "+5 to Dexterity", "explicit.dex", "of the Mongoose", "S9", None),
     ]
+
+
+def test_roll_quality_from_advanced_copy():
+    item = parse_clipboard(ADVANCED_BOOTS)
+    rolls = {m.text: m.roll for m in item.mods}
+    assert rolls["+120 to maximum Life"] == pytest.approx(10 / 14)
+    assert rolls["62% increased Armour"] == pytest.approx(6 / 11)
+    assert rolls["30% increased Movement Speed"] == 1.0  # fixed 30-30
+    assert item.roll_summary() == {"rolled": 3, "known": 3, "perfect": 1, "unicorn": False}
+    perfect = parse_clipboard(ADVANCED_BOOTS.replace("+120(110-124)", "+124(110-124)")
+                              .replace("62(56-67)", "67(56-67)"))
+    assert perfect.roll_summary()["unicorn"] is True
+
+
+def test_roll_quality_from_trade_magnitudes():
+    data = {"id": "x", "frameType": 2, "name": "A", "typeLine": "Lazuli Ring", "baseType": "Lazuli Ring",
+            "explicitMods": ["Adds 10 to 20 [Fire] Damage", "+30% to [Resistances|Cold Resistance]",
+                             "10% reduced [Attributes|Attribute] Requirements"],
+            "extended": {
+                "hashes": {"explicit": [["explicit.fire", [0]], ["explicit.cold", [1]], ["explicit.req", [2]]]},
+                "mods": {"explicit": [
+                    {"name": "Hot", "tier": "P1", "level": 70, "magnitudes": [
+                        {"hash": "explicit.fire", "min": 8, "max": 12}, {"hash": "explicit.fire", "min": 16, "max": 24}]},
+                    {"name": "of Ice", "tier": "S2", "level": 60, "magnitudes": [
+                        {"hash": "explicit.cold", "min": "26", "max": "30"}]},
+                    {"name": "of Ease", "tier": "S5", "level": 20, "magnitudes": [
+                        {"hash": "explicit.req", "min": -15, "max": -5}]},
+                ]}}}
+    item = from_trade_json(data)
+    rolls = [m.roll for m in item.mods]
+    assert rolls[0] == pytest.approx(0.5) and rolls[1] == 1.0 and rolls[2] == pytest.approx(0.5)

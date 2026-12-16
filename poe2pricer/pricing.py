@@ -59,6 +59,10 @@ class PriceResult:
     comparables: list[dict] = field(default_factory=list)
     # Modifiers not used in the search, and why ("filler", "low tier ...", ...)
     left_out: dict[str, str] = field(default_factory=dict)
+    # Middle half of the comparable asking prices (whole stack), and how many were culled.
+    range_low_ex: float | None = None
+    range_high_ex: float | None = None
+    culled: int = 0
     priced_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -70,25 +74,68 @@ class PriceResult:
         return cls(**known)
 
 
-def estimate(prices: list[float], instant: bool) -> tuple[float, float, int] | None:
-    """(typical, low, count) from asking prices (in exalted).
+HIGH_CULL = 4.0        # asking more than this many times the typical price: not a comparable
+FETCH_LISTINGS = 30    # listings looked at per search (3 fetch requests)
 
-    Instant-buyout listings can really be bought at that price, so the cheapest
-    ones are the market: to sell, you have to compete with them. The estimate is
-    the median of the cheapest three.
 
-    Whisper (in-person) listings are different: the cheapest are often bait or
-    AFK sellers. Prices under half the median of the cheapest ten are dropped
-    first, then the median of the cheapest five is used.
+@dataclass
+class Estimate:
+    typical: float
+    low: float          # cheapest kept listing
+    count: int          # listings used
+    p25: float          # middle half of the kept asking prices
+    p75: float
+    lo_cut: float       # prices outside [lo_cut, hi_cut] were culled
+    hi_cut: float
+
+    @property
+    def spread(self) -> float:
+        return self.p75 / self.p25 if self.p25 > 0 else float("inf")
+
+
+def _quantile(sorted_vals: list[float], q: float) -> float:
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    i = int(pos)
+    j = min(i + 1, len(sorted_vals) - 1)
+    return sorted_vals[i] + (sorted_vals[j] - sorted_vals[i]) * (pos - i)
+
+
+def estimate(prices: list[float], instant: bool) -> Estimate | None:
+    """Typical selling price from comparable asking prices (in exalted).
+
+    1. Cull outliers around the lower median (with two prices: the cheaper one).
+       Above HIGH_CULL x (10x with only two prices): placeholder prices
+       ("~price 999 divine" dump tabs) and wishful thinking. From four listings
+       up, also below 1/4 (instant buyout) or 1/2 (whisper): mistakes and bait;
+       whisper listings get the stricter cut because the cheapest are often AFK.
+    2. The estimate is the median of the cheapest half of what's left, using at
+       least 3 listings: what you'd have to price at to sell in reasonable time.
+       Asking prices run above what items actually sell for, so the full median
+       would be too optimistic.
     """
     p = sorted(x for x in prices if x and x > 0)
     if not p:
         return None
-    if instant:
-        return statistics.median(p[:3]), p[0], len(p)
-    ref = statistics.median(p[:10])
-    kept = [x for x in p if x >= ref * 0.5] or p
-    return statistics.median(kept[:5]), kept[0], len(p)
+    n = len(p)
+    ref = p[(n - 1) // 2]
+    # With very few listings there's no telling which one is odd: only cull the extreme.
+    hi_cut = ref * (HIGH_CULL if n >= 3 else 10 * HIGH_CULL / 4)
+    lo_cut = ref * (0.25 if instant else 0.5) if n >= 4 else 0.0
+    kept = [x for x in p if lo_cut <= x <= hi_cut] or p
+    k = min(len(kept), max(3, math.ceil(len(kept) / 2)))
+    return Estimate(typical=statistics.median(kept[:k]), low=kept[0], count=len(kept),
+                    p25=_quantile(kept, 0.25), p75=_quantile(kept, 0.75), lo_cut=lo_cut, hi_cut=hi_cut)
+
+
+def confidence_of(est: Estimate, min_listings: int) -> str:
+    """More listings and a tighter price range = more confidence."""
+    if est.count >= 2 * min_listings and est.spread <= 2.5:
+        return "high"
+    if est.count >= min_listings and est.spread <= 4:
+        return "medium"
+    return "low"
 
 
 def suggest_listing(r: "PriceResult | None", divine_ex: float | None) -> dict | None:
@@ -117,6 +164,10 @@ def suggest_listing(r: "PriceResult | None", divine_ex: float | None) -> dict | 
     return {"amount": amount, "currency": currency, "ex": ex, "note": f"~price {text} {currency}"}
 
 
+def fmt_ex(v: float) -> str:
+    return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
+
+
 def robust_ratio(ratios: list[float]) -> float:
     """Typical exchange ratio from sorted offers, ignoring a cluster of bait offers at the bottom."""
     head = sorted(ratios)[:20]
@@ -133,6 +184,7 @@ class Pricer:
             ninja = Ninja(lambda: cfg.league, cfg.cache_dir)
         self.ninja = ninja
         self.rate_sources: dict[str, str] = {}  # currency -> where its rate came from
+        self._currency_ids: set[str] | None = None
         self._stats: StatCatalog | None = None
         self._static: dict[str, str] | None = None     # normalized name -> exchange id
         self._bases: list[str] | None = None
@@ -288,6 +340,17 @@ class Pricer:
         """Rate if already known; never makes a request."""
         cached = self._rates.get(currency)
         return cached[0] if cached else None
+
+    @property
+    def currency_ids(self) -> set[str]:
+        """Ids in the trade site's "Currency" group: the only things a real price is quoted in."""
+        if self._currency_ids is None:
+            ids = set()
+            for group in self.api.static().get("result", []):
+                if str(group.get("id", "")).lower() == "currency":
+                    ids.update(e["id"] for e in group.get("entries", []) if e.get("id"))
+            self._currency_ids = ids
+        return self._currency_ids
 
     def listing_price_ex(self, listing: dict) -> float | None:
         price = (listing or {}).get("price") or {}
@@ -528,11 +591,11 @@ class Pricer:
             res = PriceResult(status="no_data", method=method, trade_url=url, searches_used=1)
             self._cache[cache_key] = (time.time(), res)
             return res
-        # 20 listings: enough to see the price floor, and only two fetch requests.
-        fetched = self.api.fetch(ids[:20], sid)
+        fetched = self.api.fetch(ids[:FETCH_LISTINGS], sid)
         self.learn_affix_levels([r.get("item") for r in fetched])
         own = self.cfg.account_name.strip().lower()
-        prices, comparables, seen_accounts = [], [], set()
+        currencies = self.currency_ids
+        prices, comparables, seen_accounts, odd = [], [], set(), 0
         for r in fetched:
             listing = r.get("listing") or {}
             acct = (listing.get("account") or {}).get("name") or ""
@@ -543,11 +606,14 @@ class Pricer:
             if acct.lower() in seen_accounts:
                 continue  # one seller with ten copies should count once
             seen_accounts.add(acct.lower())
+            price = listing.get("price") or {}
+            if currencies and price.get("currency") and price["currency"] not in currencies:
+                odd += 1    # "5645 waystone-11": a placeholder, not a price
+                continue
             p = self.listing_price_ex(listing)
             if p is None:
                 continue
             prices.append(p)
-            price = listing.get("price") or {}
             comparables.append({"amount": price.get("amount"), "currency": price.get("currency"),
                                 "ex": round(p, 2), "account": acct, "indexed": listing.get("indexed", "")})
         comparables.sort(key=lambda c: c["ex"])
@@ -556,12 +622,25 @@ class Pricer:
             res = PriceResult(status="no_data", method=method, trade_url=url, total_matches=total,
                               searches_used=1, notes=["matches found but none had a usable price"])
         else:
-            typical, low, count = est
-            conf = "high" if count >= 2 * self.cfg.min_listings else \
-                   "medium" if count >= self.cfg.min_listings else "low"
-            res = PriceResult(status="ok", method=method, unit_ex=typical, value_ex=typical * item.stack_size,
-                              low_ex=low * item.stack_size, listings=count, total_matches=total,
-                              confidence=conf, trade_url=url, searches_used=1, comparables=comparables[:10])
+            culled = 0
+            for c in comparables:
+                if c["ex"] > est.hi_cut:
+                    c["culled"] = f"more than {HIGH_CULL:g}x the typical asking price"
+                elif c["ex"] < est.lo_cut and est.count < len(comparables):
+                    c["culled"] = "far below the rest - mistake or bait"
+                culled += "culled" in c
+            n = item.stack_size
+            res = PriceResult(status="ok", method=method, unit_ex=est.typical, value_ex=est.typical * n,
+                              low_ex=est.low * n, listings=est.count, total_matches=total,
+                              confidence=confidence_of(est, self.cfg.min_listings), trade_url=url,
+                              searches_used=1, comparables=comparables,
+                              range_low_ex=est.p25 * n, range_high_ex=est.p75 * n, culled=culled)
+            if culled:
+                res.notes.append(f"{culled} listing(s) left out as outliers")
+            if est.spread > 4:
+                res.notes.append(f"asking prices vary a lot ({fmt_ex(est.p25)}-{fmt_ex(est.p75)} ex for the middle half)")
+        if odd:
+            res.notes.append(f"{odd} listing(s) priced in non-currency items (e.g. waystones) ignored")
         self._cache[cache_key] = (time.time(), res)
         return res
 
